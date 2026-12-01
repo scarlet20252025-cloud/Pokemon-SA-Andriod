@@ -133,3 +133,19 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - **vivo logcat 受限**：shell 读不到 app 的 SDL/mkxp 日志（measure-boot 全 TIMEOUT 但游戏实际在跑）→
   新增 `tools/measure-boot-real.ps1`：force-stop→am start→每 2s screencap 与已知标题参考图做
   MAD 比对（`tools/imgdiff.py`，128x64 灰度），命中即记 wall-to-title。真机性能以该墙钟为准。
+
+## 真机终轮（2026-12-01 20:0x–20:1x，全量明文 vc10314）
+
+- **b4 假失败**：解压实际 46,602 完整，但上轮构建 `expectedFiles=0`（.NET 静态 API 用进程 cwd 解析
+  相对 GameZip 失败）触发 `部署不完整: 46602/0`。修：build-standalone 先 `Resolve-Path`；
+  DeployActivity 断言改 `expectedFiles > 0` 才生效（0=未注入）。
+- **b5（全量明文+上游引擎）新缺口**：数据加载已修好，但标题场景报
+  `NoMethodError: undefined method 'mouse_in_window' for System:Module`（Easy Mouse System 插件）——
+  SAplay fork 给 Ruby 加了上游没有的鼠标 API。已派子代理扫全脚本 fork API 缺口并在
+  engine-patches 层补齐（docs/06）。**B 线在补齐前不可用**。
+- **A 线 plain 真机真标题✔**（首次目视确认）：`work/shot-real-plain-clean.png` = Pokémon SA logo +
+  宝可梦SA经典版 + 角色 + 触摸键。首启被 Android 11「通知授权」弹窗遮挡（`shot-real-plain.png`），
+  `adb shell input tap 1170 660`（禁止）后留干净参考图。**首启截图验收必须排除系统弹窗**。
+- 图像法标定：弹窗 vs 干净标题 MAD≈81；标题角色有待机动画，参考图与热启动帧相位不同 →
+  阈值取 20（弹窗 81 远大于 20，安全分离）。链内以含弹窗截图为参考的两轮 plain 测量 TIMEOUT 属预期作废。
+- 待补：干净参考图下 plain 热启动×2 墙钟；B 线补齐 fork API 后的 b6 真机对照。
