@@ -8,6 +8,7 @@
 param(
     [ValidateSet('direct','deploy')][string]$Mode = 'direct',
     [string]$GameZip = 'E:\Games\Pokemon-SA-Andriod\work\game.zip',
+    [string]$OutTag = '',
     [switch]$FromUnsigned
 )
 $ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
@@ -73,9 +74,11 @@ if (-not $FromUnsigned) {
 }
 
 if ($Mode -eq 'deploy') {
-    Write-Output '[5b] inject classes2.dex (DeployActivity) via python zip append'
-    # .NET ZipArchive Update mode fails on this archive; python append mode is safe.
-    & python "$repo\tools\inject_dex.py" $unsigned "$dex\classes.dex"
+    Write-Output '[5b] inject classes2.dex (DeployActivity) via JDK jar rewrite'
+    # .NET Update mode and python append both corrupt this large zip for zipalign;
+    # jar --update rewrites the whole archive with a single consistent writer.
+    Copy-Item "$dex\classes.dex" "$dex\classes2.dex" -Force
+    & jar --update --file $unsigned -C $dex classes2.dex
     if ($LASTEXITCODE -ne 0) { throw 'dex inject failed' }
 }
 
@@ -90,7 +93,7 @@ if (-not (Test-Path $ks)) {
     & keytool -genkeypair -keystore $ks -alias pksa -keyalg RSA -keysize 2048 -validity 10000 -storepass pksa123 -keypass pksa123 -dname 'CN=PKSA Personal, OU=Personal, O=Personal, C=CN'
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
 }
-$out = "$repo\work\PKSA-$Mode.apk"
+$out = "$repo\work\PKSA-$Mode$OutTag.apk"
 & "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:pksa123 --key-pass pass:pksa123 --out $out $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 Write-Output ('DONE: ' + $out + ' (' + [math]::Round((Get-Item $out).Length/1MB,1) + ' MB)')
