@@ -1,0 +1,68 @@
+name: fluidsynth-arm64
+
+# Self-built libfluidsynth for the SAplay drop-in APK: c++_static (no libc++_shared
+# dependency, so it coexists with SAplay's older libc++), no libsndfile (SF2 loading
+# is built in; the game only ships .sf2 + .mid), OpenSLES driver, no oboe/glib.
+# mkxp-z dlopens "libfluidsynth.so.3" -> artifact file is named accordingly.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/fluidsynth.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout fluidsynth v2.6.3
+        run: git clone --depth 1 --branch v2.6.3 https://github.com/FluidSynth/fluidsynth.git src
+
+      - name: configure (NDK cross, c++_static)
+        run: |
+          cmake -S src -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=on \
+            -Denable-libsndfile=off \
+            -Denable-oboe=off \
+            -Denable-opensles=on \
+            -Denable-readline=off \
+            -Denable-network=off \
+            -Denable-ladspa=off \
+            -Denable-dbus=off \
+            -Denable-jack=off \
+            -Denable-portaudio=off \
+            -Denable-pulseaudio=off \
+            -Denable-alsa=off \
+            -Denable-oss=off \
+            -Denable-midishare=off \
+            -Denable-sdl2=off \
+            -Denable-waveout=off \
+            -Denable-winmidi=off \
+            -Denable-dsound=off \
+            -Denable-coreaudio=off \
+            -Denable-coremidi=off
+
+      - name: build
+        run: cmake --build build -j "$(nproc)" --target libfluidsynth
+
+      - name: stage + gate
+        run: |
+          mkdir -p out/lib/arm64-v8a
+          SO=$(find build -name 'libfluidsynth.so*' -type f | head -1)
+          echo "built: $SO"
+          cp "$SO" out/lib/arm64-v8a/libfluidsynth.so.3
+          echo '--- NEEDED ---'
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so.3 | grep NEEDED
+          if "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so.3 | grep -q 'libc++_shared'; then
+            echo 'FAIL: libc++_shared dependency present'; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fluidsynth-arm64-v8a
+          path: out/lib/arm64-v8a/libfluidsynth.so.3

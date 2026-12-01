@@ -9,6 +9,7 @@ param(
     [ValidateSet('direct','deploy')][string]$Mode = 'direct',
     [string]$GameZip = 'E:\Games\Pokemon-SA-Andriod\work\game.zip',
     [string]$OutTag = '',
+    [string]$ExtraLibDir = '',
     [switch]$BypassOfficial,
     [switch]$FromUnsigned
 )
@@ -120,6 +121,12 @@ if ($Mode -eq 'deploy') {
     Copy-Item "$dex\classes.dex" "$dex\classes2.dex" -Force
     & jar --update --file $unsigned -C $dex classes2.dex
     if ($LASTEXITCODE -ne 0) { throw 'dex inject failed' }
+}
+
+if ($ExtraLibDir -ne '') {
+    Write-Output '[5c] inject extra native libs (e.g. fluidsynth for MIDI)'
+    & jar --update --file $unsigned -C $ExtraLibDir lib
+    if ($LASTEXITCODE -ne 0) { throw 'extra lib inject failed' }
 }
 
 Write-Output '[6] zipalign'
