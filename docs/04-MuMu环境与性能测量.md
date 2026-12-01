@@ -207,3 +207,12 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   居中应为 (655,157)；局内同样错位（`ingame-end-b6.png`），切后台再回才居中。根因补丁子代理进行中。
 - 自动化链 `tools/real-ingame-chain.ps1`：重启→错位截图→标题→菜单→新的冒险→对话连确认→局内→
   走路 FPS（Start-Job 并发测量+12s 按住下键）→idle FPS。支持 -Activity（direct 基线用 MainActivity）。
+
+## FUSE 基线实测（2026-12-01 22:4x，direct = SAplay 引擎 + 外置 FUSE）
+
+- 冷启动到标题 **53.2s**（含 FUSE 冷扫描）；局内 idle **56.9fps** / 走路 **56.0fps**（jank6/250ms、6/417ms）。
+- 对照 ext4 部署包：热启动 22–24s、局内 54–57fps → **FUSE 的代价在冷扫描与数据搬运（推送 32min@1.3MB/s），
+  不在稳态帧率**（页缓存暖后两者持平）。改造收益 = 免 32min 搬运/免手动选目录/冷启动 53→22s/单 APK。
+- A 线 SAplay 引擎首启**居中✔**（misalign-fuse.png），B 线上游首启左下 ⇒ 差异确在 native 尺寸消费（docs/06 M10）。
+- vivo 安装门禁对 13MB 的 direct 也触发（继续安装 tap 540 2210）；direct 的 manifest label 出现 GBK 乱码
+  （「瀹濆彲姊SA」）， cosmetic 待修。
