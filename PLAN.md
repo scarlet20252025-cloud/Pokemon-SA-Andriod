@@ -68,3 +68,8 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
 - [x] M9（收尾）：b6 真机热启动 **22.1 / 24.2s**（logo 裁剪图像法）vs A 线 22.8–23.9s → **同设备 A/B 持平**；
       弱 CPU 上热启动大头是 Ruby/Essentials 初始化而非文件扫描（两引擎都有磁盘 pathCache）。
       B 线价值 = 全开源引擎 + GPL 合规路径，而非速度；README/PLAN/docs 定稿✔、present 最终包✔
+- [x] M10：首启左下根因修复 `be160d8`（Android 忽略 RGSS 窗口几何请求；MKXPDBG 实证 resize_screen
+      缩 EGL surface 到 1024x768）→ b9 真机首启居中✔、热启动 23.1/23.4s；新封面✔（用户确认）
+- [x] M11：体积压缩 slim（删无用 312 + WebP 无损 36,048 + OGG -q:a 2 + wav 内容重编码）→
+      **slim-final 1048.1MB（−41%）**，真机居中✔/webp✔/零 E 错误/热启动 23.6s/局内 57.1/55.7fps；
+      仅 B 线（webp）；FUSE 基线冷 53.2s/局内 56–57fps 入库（docs/09）
