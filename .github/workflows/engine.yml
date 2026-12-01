@@ -76,7 +76,10 @@ jobs:
           key: native-arm64-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('engine/mkxp-z-android-reworked/deps.json', 'engine/mkxp-z-android-reworked/app/jni/Makefile', 'engine/mkxp-z-android-reworked/app/jni/get_deps.sh') }}
 
       - name: Download dependency sources (SDL2, ruby, openssl, ...)
-        if: steps.cache-native.outputs.cache-hit != 'true'
+        # Always run: the cache only holds cross-built libs, NOT the cloned source
+        # trees; skipping get_deps on a cache hit leaves SDL2* module dirs absent
+        # and ndk-build dies with "depends on undefined modules" (o3lto run 46620206887).
+        # get_deps.sh is idempotent (skips existing dirs), cost on hit ~1-2 min.
         working-directory: ${{ env.ENGINE }}/app/jni
         run: bash get_deps.sh
 
