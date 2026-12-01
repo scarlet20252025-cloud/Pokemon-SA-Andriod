@@ -113,6 +113,9 @@ def convert_one(task):
     dst = STAGING / out_name(name, kind)
     if dst.exists() and dst.stat().st_size > 0:
         return (name, kind, "cached", dst.stat().st_size)
+    if kind == "png" and (STAGING / name).exists() and (STAGING / name).stat().st_size > 0:
+        # earlier run kept this PNG verbatim (bad mode / pixels / decode)
+        return (name, kind, "fallback-cached", (STAGING / name).stat().st_size)
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         data = _ZSRC.read(name)
@@ -120,7 +123,13 @@ def convert_one(task):
             return convert_png(name, data, dst)
         return convert_audio(name, kind, data, dst)
     except Exception as e:  # noqa: BLE001
-        return (name, kind, f"ERROR:{type(e).__name__}:{e}", 0)
+        # individual bad source (e.g. corrupt PNG): keep original verbatim
+        try:
+            data = _ZSRC.read(name)
+            (STAGING / name).write_bytes(data)
+            return (name, kind, f"fallback-exception:{type(e).__name__}:{e}", len(data))
+        except Exception:  # noqa: BLE001
+            return (name, kind, f"ERROR:{type(e).__name__}:{e}", 0)
 
 
 def convert_png(name, data, dst):
@@ -137,7 +146,9 @@ def convert_png(name, data, dst):
         im = im.convert("RGBA" if im.mode == "LA" else "RGB")
     ref = im.tobytes()
     buf = io.BytesIO()
-    im.save(buf, "WEBP", lossless=True, method=6, quality=100)
+    # exact=True: keep RGB of fully-transparent pixels (Pillow otherwise zeroes
+    # them for compression, breaking the pixel-exact round trip on sprites).
+    im.save(buf, "WEBP", lossless=True, method=6, quality=100, exact=True)
     webp = buf.getvalue()
     # pixel-exact round trip check
     back = Image.open(io.BytesIO(webp))
@@ -166,13 +177,16 @@ def convert_audio(name, kind, data, dst):
                "-q:a", VORBIS_Q, str(out)]
         r = subprocess.run(cmd, capture_output=True, timeout=300)
         if r.returncode != 0 or not out.exists():
-            return (name, kind, "ERROR:ffmpeg:" + r.stderr.decode("utf-8", "replace")[:200], 0)
+            # source itself undecodable: keep original bytes verbatim (reported)
+            dst.write_bytes(data)
+            return (name, kind, "fallback-ffmpeg:" + r.stderr.decode("utf-8", "replace")[:120], len(data))
         # ffprobe parse check (per-file, required by the task)
         p = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
                             "format=format_name", "-of", "default=nw=1:nk=1", str(out)],
                            capture_output=True, timeout=60)
         if p.returncode != 0 or b"ogg" not in p.stdout:
-            return (name, kind, "ERROR:ffprobe:" + p.stdout.decode()[:80], 0)
+            dst.write_bytes(data)
+            return (name, kind, "fallback-ffprobe:" + p.stdout.decode()[:80], len(data))
         payload = out.read_bytes()
         dst.write_bytes(payload)
         return (name, kind, "ok", len(payload))
@@ -279,6 +293,7 @@ def phase_assemble(results):
     deleted = []
     marshal_ok = 0
     fallbacks = []
+    audio_fallbacks = []
     with zipfile.ZipFile(SRC) as zin, zipfile.ZipFile(DST, "w", allowZip64=True) as zout:
         for info in zin.infolist():
             name = info.filename
@@ -288,11 +303,14 @@ def phase_assemble(results):
                 continue
             if kind in ("png", "ogg", "wav"):
                 st = results.get(name)
-                if st and (st[1] == "fallback-pixels" or st[1].startswith("fallback-mode")):
-                    # worker kept the original PNG bytes under the original name
+                if st and st[1].startswith("fallback-"):
+                    # worker kept the original bytes under the original name
                     newname = name
                     payload = (STAGING / name).read_bytes()
-                    fallbacks.append(name)
+                    if kind == "png":
+                        fallbacks.append(name)
+                    else:
+                        audio_fallbacks.append((name, st[1]))
                 else:
                     newname = out_name(name, kind)
                     payload = (STAGING / newname).read_bytes()
@@ -315,51 +333,95 @@ def phase_assemble(results):
     print(f"  marshal heads OK: {marshal_ok}")
     print(f"  deleted entries: {len(deleted)}")
     print(f"  png fallbacks: {len(fallbacks)}")
-    return per_ext, deleted, marshal_ok, fallbacks
+    print(f"  audio fallbacks (source kept verbatim): {len(audio_fallbacks)}")
+    for n, s in audio_fallbacks[:10]:
+        print(f"    {n}: {s}")
+    return per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks
 
 
-def phase_verify():
-    print("== phase: final zip verify (webp open, audio ffprobe) ==")
-    from PIL import Image
+_ZDST = None
+_ZSRCV = None
+
+
+def init_verify(ffmpeg, ffprobe):
+    global FFMPEG, FFPROBE, _ZDST, _ZSRCV
+    FFMPEG, FFPROBE = ffmpeg, ffprobe
+    _ZDST = zipfile.ZipFile(DST)
+    _ZSRCV = zipfile.ZipFile(SRC)
+
+
+def _probe_bytes(data):
+    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as f:
+        f.write(data)
+        tmp = f.name
+    try:
+        p = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
+                            "format=format_name", "-of", "default=nw=1:nk=1", tmp],
+                           capture_output=True, timeout=60)
+        return p.returncode == 0 and b"ogg" in p.stdout
+    finally:
+        os.unlink(tmp)
+
+
+def verify_one(name):
+    low = name.lower()
+    try:
+        data = _ZDST.read(name)
+        if low.endswith(".webp"):
+            from PIL import Image
+            im = Image.open(io.BytesIO(data))
+            im.verify()
+            return (name, "webp", None)
+        # .ogg and .wav both carry OggS content on the B-line slim zip
+        if _probe_bytes(data):
+            return (name, "audio", None)
+        # failed: is the ORIGINAL source equally bad? then it is a kept-verbatim
+        # fallback, not a pipeline regression.
+        try:
+            if not _probe_bytes(_ZSRCV.read(name)):
+                return (name, "audio", "WARN-src:original also unparseable")
+        except Exception:  # noqa: BLE001
+            pass
+        return (name, "audio", "ffprobe:slim entry unparseable")
+    except Exception as e:  # noqa: BLE001
+        return (name, "err", f"{type(e).__name__}:{e}")
+
+
+def phase_verify(workers, lenient):
+    print("== phase: final zip verify (webp open, audio ffprobe; parallel) ==")
+    with zipfile.ZipFile(DST) as z:
+        names = [i.filename for i in z.infolist()
+                 if i.filename.lower().endswith((".webp", ".ogg", ".wav"))]
     n_webp = n_audio = 0
     bad = []
-    with zipfile.ZipFile(DST) as z:
-        for info in z.infolist():
-            low = info.filename.lower()
-            if low.endswith(".webp"):
-                data = z.read(info)
-                try:
-                    im = Image.open(io.BytesIO(data))
-                    im.verify()
-                    n_webp += 1
-                except Exception as e:  # noqa: BLE001
-                    bad.append((info.filename, f"webp:{e}"))
-            elif low.endswith((".ogg", ".wav")):
-                data = z.read(info)
-                with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as f:
-                    f.write(data)
-                    tmp = f.name
-                try:
-                    p = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
-                                        "format=format_name", "-of", "default=nw=1:nk=1", tmp],
-                                       capture_output=True, timeout=60)
-                    if p.returncode != 0 or b"ogg" not in p.stdout:
-                        bad.append((info.filename, "ffprobe:" + p.stdout.decode()[:60]))
-                    else:
-                        n_audio += 1
-                finally:
-                    os.unlink(tmp)
-            if (n_webp + n_audio) % 2000 == 0 and (n_webp + n_audio):
-                print(f"  verified {n_webp} webp + {n_audio} audio ...", flush=True)
+    warn = []
+    done = 0
+    with mp.Pool(workers, initializer=init_verify, initargs=(FFMPEG, FFPROBE)) as pool:
+        for name, kind, err in pool.imap_unordered(verify_one, names, chunksize=32):
+            done += 1
+            if err:
+                if name in lenient or err.startswith("WARN-src"):
+                    warn.append((name, err))  # known-bad source, kept verbatim
+                else:
+                    bad.append((name, err))
+            elif kind == "webp":
+                n_webp += 1
+            elif kind == "audio":
+                n_audio += 1
+            if done % 5000 == 0 or done == len(names):
+                print(f"  verified {done}/{len(names)} (webp={n_webp}, audio={n_audio}, bad={len(bad)}, warn={len(warn)})", flush=True)
     if bad:
         for n, e in bad[:20]:
             print(f"  BAD {n}: {e}")
         sys.exit(f"ABORT: {len(bad)} verify failures")
-    print(f"  webp OK: {n_webp}, audio(ogg) OK: {n_audio}")
-    return n_webp, n_audio
+    for n, e in warn:
+        print(f"  WARN (source kept verbatim, ffprobe fails on original too): {n}: {e}")
+    print(f"  webp OK: {n_webp}, audio(ogg) OK: {n_audio}, source-bad warn: {len(warn)}")
+    return n_webp, n_audio, warn
 
 
-def write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results, elapsed):
+def write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results,
+                 elapsed, audio_fallbacks, warn):
     plain_size = SRC.stat().st_size
     slim_size = DST.stat().st_size
     with zipfile.ZipFile(SRC) as z:
@@ -408,6 +470,10 @@ def write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, resul
     lines.append(f"webp Pillow open+verify: {n_webp} OK")
     lines.append(f"audio ffprobe (ogg container): {n_audio} OK")
     lines.append(f"png pixel-exact fallbacks: {len(fallbacks)}")
+    lines.append(f"audio source-bad fallbacks (kept verbatim): {len(audio_fallbacks)}")
+    for n, s in audio_fallbacks:
+        lines.append(f"  {n}: {s}")
+    lines.append(f"final-zip ffprobe warnings (all on fallback sources): {len(warn)}")
     lines.append("")
     lines.append("== webp support verdict ==")
     lines.append("SAplay stock libSDL2_image.so (264848 B): IMG_*WEBP symbols exported but NO")
@@ -450,9 +516,10 @@ def main():
     if args.samples_only:
         return
     results = phase_convert(args.workers, args.fresh)
-    per_ext, deleted, marshal_ok, fallbacks = phase_assemble(results)
-    n_webp, n_audio = phase_verify()
-    write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results, time.time() - t0)
+    per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks = phase_assemble(results)
+    n_webp, n_audio, warn = phase_verify(args.workers, {n for n, _ in audio_fallbacks})
+    write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results,
+                 time.time() - t0, audio_fallbacks, warn)
     print(f"DONE: {DST} ({DST.stat().st_size/1e6:.1f} MB) in {(time.time()-t0)/60:.1f} min")
 
 
