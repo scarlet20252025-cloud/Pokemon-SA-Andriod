@@ -6,30 +6,34 @@
 > 本仓库只放**代码、脚本、文档与构建配方**。游戏本体素材（2.4GB，版权属作者与任天堂）不入库。
 > 产物 APK 含作者素材与（A 线）作者引擎二进制：**仅个人自用/小范围分享**；公开发布前需作者授权 + GPL 合规。
 
-## 现状（2026-12-01，MuMu 12 / Android 15 实测）
+## 现状（2026-12-01，真机 vivo V1824A / Android 11 实测为准）
 
 - 引擎鉴定：RPG Maker XP（RGSS1）+ Pokémon Essentials v20.1，跑 **mkxp-z**（MRI Ruby 3.1），**不是 JoiPlay**。
-- **加密已还原**（ppguard = 26B 头 + IETF ChaCha20）；解密器/密钥/明文仅本地 `work/ppguard/`，不入库 → [docs/05](docs/05-加密方案还原.md)。
-- **四个可装变体**（`work/` 下，不入库；安装与取舍见 [docs/08](docs/08-安装与变体说明.md)）：
-  | APK | 引擎 | 脚本 | MIDI | 状态 |
+- **加密已还原**（ppguard = 26B 头 + IETF ChaCha20，**实际加密 46,561/46,602 个条目**，含全部 ogg/png）；
+  解密器/密钥/明文仅本地 `work/ppguard/`，不入库 → [docs/05](docs/05-加密方案还原.md)。
+- **可装变体**（`work/` 下，不入库；安装与取舍见 [docs/08](docs/08-安装与变体说明.md)）：
+  | APK | 引擎 | 数据 | MIDI | 状态 |
   |---|---|---|---|---|
-  | `PKSA-direct.apk` | SAplay 原版 | 加密 | 无 | 基线对照，标题验证✔ |
-  | `PKSA-deploy.apk` | SAplay 原版 | 加密 | 有 | 数据内嵌+首启私有 ext4，标题验证✔ |
-  | `PKSA-deploy-plain.apk` | SAplay 原版 | 明文 | 有 | **个人性能首选**，标题验证✔ |
-  | `PKSA-deploy-plain-b.apk` | 自编 -O2 mkxp-z | 明文 | 有 | B 线 drop-in，标题验证✔ |
-- **性能实测**（MuMu 翻译环境，相对值有效）：
-  - 冷启动大头 = 外置 FUSE 上 4.6 万文件 pathCache 扫描 **≈155s** → 私有 ext4 **≈8s（≈19×）**；
-  - 首启一次性解压 46,602 文件 ≈87s；二启起 marker 命中直进；
-  - 热启动（ext4+明文）wall **≈4.2s**（pathCache 载入 1.2s + Ruby 2.5s）；
-  - **B 线当前热启动 ≈15s**：pathCache 磁盘缓存是 SAplay 私有增量，上游只有内存 map →
-    每次启动全量扫描 ≈8s；clean-room 磁盘缓存补丁进行中（docs/04）。补上之前日常自用首选 A 线明文包；
-  - 明文脚本消除 ppguard 运行时 ChaCha20 解密与随机 seek 密钥流重算；
+  | `PKSA-direct.apk` | SAplay 原版 | 加密·外置 | 无 | 基线对照（MuMu 标题✔） |
+  | `PKSA-deploy.apk` | SAplay 原版 | 加密·内嵌 | 有 | 保护原样（MuMu 标题✔） |
+  | `PKSA-deploy-plain.apk` | SAplay 原版 | **全量明文**·内嵌 | 有 | **日常推荐**：真机真标题✔、热启动 22.8–23.9s |
+  | `PKSA-deploy-plain-b6.apk` | 自编 -O2 mkxp-z + fork API 补丁 + pathCache v2 | 全量明文·内嵌 | 有 | B 线正式候选，真机复测中 |
+  | ~~b/b2/b3/b4/b5~~ | — | 半明文/缺 fork API | — | **作废**： Marshal 崩溃或鼠标 API 缺口（docs/04、06） |
+- **性能实测**：
+  - 真机（Snapdragon 710）A 线热启动 **22.8–23.9s**（图像法墙钟，干净标题参考图，MadMax 20/35 一致）；
+  - MuMu（宿主 CPU 翻译 arm64）：外置 FUSE 冷扫描 **≈155s** → 私有 ext4 **≈8s（≈19×）**；暖机热启动 ≈4.2s；
+    首启一次性解压 46,602 文件 ≈87s；**跨设备不比绝对值，只比同设备 A/B 差值**；
+  - B 线弱 CPU 收益来源：pathCache v2 磁盘缓存命中跳过 4.6 万文件扫描（上游原本只有内存 map）+
+    全量明文消除运行时 ChaCha20 解密；b6 真机对照见 docs/04；
   - MIDI：SAplay 缺 `libfluidsynth.so.3` → 23 首 mid-only BGM 无声；现注入自编 c++_static fluidsynth（[docs/07](docs/07-MIDI与fluidsynth.md)）。
-- **B 线全开源链路已通**：submodule 钉住 reworked `a36f0d6` + 契约补丁（仅 1 处 JNI 导出改名）+
-  CI 符号门禁（300+ 符号对照 SAplay 库存）+ `-O2` 产物 drop-in 装机跑通；`o3lto` profile 可 dispatch。
-  详见 [docs/06](docs/06-B线自编引擎.md)。
-- 部署完整性三重断言：计数 46,602 / 文件名 U+FFFD / Scripts.rxdata 存在（zip 名是 **GBK 无 UTF-8 标志**，
-  必须 `ZipInputStream(in, GBK)`；坑与证据见 [docs/04](docs/04-MuMu环境与性能测量.md)）。
+- **B 线全开源链路**：submodule 钉住 reworked `a36f0d6` + 契约补丁（1 处 JNI 导出改名）+
+  **SAplay fork Ruby API 补齐**（`System.mouse_in_window/mouse_x/mouse_y/scroll_v`、`Marshal.neverload`，
+  扫 949 个脚本体确认无其余缺口）+ **clean-room 磁盘 pathCache（stamp v2）** +
+  CI 符号门禁（300+ 符号对照 SAplay 库存）；`-O2` 与 `o3lto` 均 CI 绿。详见 [docs/06](docs/06-B线自编引擎.md)。
+- 部署完整性三重断言：计数 46,602（`expectedFiles>0` 才生效）/ 文件名 U+FFFD / Scripts.rxdata 存在
+  （zip 名是 **GBK 无 UTF-8 标志**，必须 `ZipInputStream(in, GBK)`；坑与证据见 [docs/04](docs/04-MuMu环境与性能测量.md)）。
+- **验收纪律**：运行验收以**截图目视/图像比对**为准（logcat 只作辅助；vivo 仅放行 E 级日志）；
+  首启截图须排除系统弹窗（Android 11 通知授权曾遮挡标题造成误判）。
 
 ## 路线（详见 PLAN.md）
 
