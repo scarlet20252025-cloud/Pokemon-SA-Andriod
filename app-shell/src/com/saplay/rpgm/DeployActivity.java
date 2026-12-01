@@ -57,7 +57,16 @@ public class DeployActivity extends Activity {
         dialog = new ProgressDialog(this);
         dialog.setProgressStyle(ProgressDialog.STYLE_SPINNER);
         dialog.setTitle("正在部署游戏数据");
-        dialog.setMessage("首次启动需部署约 2.4GB 数据，请保持前台等待…");
+        String sizeHint = "约 2.4GB";
+        try {
+            android.content.res.AssetFileDescriptor afd = getAssets().openFd("game.zip");
+            double gb = afd.getLength() / 1e9;
+            afd.close();
+            sizeHint = String.format(java.util.Locale.US, "约 %.1fGB", gb);
+        } catch (Exception ignore) {
+            // compressed asset or missing fd: keep generic hint
+        }
+        dialog.setMessage("首次启动需部署" + sizeHint + " 数据，请保持前台等待…");
         dialog.setCancelable(false);
         dialog.show();
         final int fvc = vc;
