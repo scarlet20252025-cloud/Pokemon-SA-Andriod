@@ -148,7 +148,11 @@ def convert_png(name, data, dst):
     buf = io.BytesIO()
     # exact=True: keep RGB of fully-transparent pixels (Pillow otherwise zeroes
     # them for compression, breaking the pixel-exact round trip on sprites).
-    im.save(buf, "WEBP", lossless=True, method=6, quality=100, exact=True)
+    # method=4 (parent-approved speed tradeoff, still lossless, ~1-3% larger
+    # than method=6); >2MP images drop to method=3. Already-converted staging
+    # files (method=6) are cached and NOT reconverted.
+    method = 3 if im.width * im.height > 2_000_000 else 4
+    im.save(buf, "WEBP", lossless=True, method=method, quality=100, exact=True)
     webp = buf.getvalue()
     # pixel-exact round trip check
     back = Image.open(io.BytesIO(webp))
@@ -287,14 +291,111 @@ def phase_convert(workers, fresh):
     return results
 
 
+class GBKZipInfo(zipfile.ZipInfo):
+    """Preserve the ORIGINAL game.zip filename bytes verbatim (DeployActivity on
+    the device decodes names as GBK; game-plain.zip had re-encoded every
+    non-ASCII name to UTF-8+flag, which we must NOT propagate).
+
+    Primary path: re-encode the unicode name to GBK, clear bit 11. Verified
+    byte-identical to game.zip for 46,853/46,854 entries. For the rare name
+    whose chars Python's gbk codec cannot re-encode (a GBK user-defined PUA
+    char in one autotile), `raw_override` carries the exact original bytes
+    lifted from game.zip's central directory (extension swapped for renames).
+    """
+    raw_override = None  # (bytes, flag) or None
+
+    def _encodeFilenameFlags(self):
+        if self.raw_override is not None:
+            raw, flag = self.raw_override
+            return raw, flag
+        try:
+            return self.filename.encode("gbk"), self.flag_bits & ~0x800
+        except UnicodeEncodeError:
+            return self.filename.encode("utf-8"), self.flag_bits | 0x800
+
+
+def load_original_raw_names():
+    """Parse game.zip central directory -> {real_name: (raw_bytes, flag)} plus
+    an ASCII-skeleton fallback map for names with non-GBK-encodable chars."""
+    import struct
+    import re
+    orig = ROOT / "work" / "game.zip"
+    rawmap, skelmap = {}, {}
+    if not orig.exists():
+        return rawmap, skelmap
+    with open(orig, "rb") as f:
+        f.seek(-65536, 2)
+        tail = f.read()
+        i = tail.rfind(b"PK\x05\x06")
+        cd_size, cd_off = struct.unpack("<II", tail[i + 12:i + 20])
+        f.seek(cd_off)
+        cd = f.read(cd_size)
+    p = 0
+    while p < len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        flag = struct.unpack("<H", cd[p + 8:p + 10])[0]
+        nlen, elen, clen = struct.unpack("<HHH", cd[p + 28:p + 34])
+        raw = cd[p + 46:p + 46 + nlen]
+        name = raw.decode("utf-8") if flag & 0x800 else raw.decode("gbk", errors="surrogateescape")
+        rawmap[name] = (raw, flag)
+        dec = raw.decode("utf-8") if flag & 0x800 else raw.decode("gbk", errors="ignore")
+        skelmap[re.sub(r"[^\x00-\x7f]", "", dec)] = (raw, flag)
+        p += 46 + nlen + elen + clen
+    return rawmap, skelmap
+
+
+def resolve_raw_override(name, newname, rawmap, skelmap):
+    """Return exact original game.zip bytes ONLY when the simple gbk re-encode
+    rule would deviate from them (e.g. the one autotile with a GBK user-defined
+    byte). Names already faithful (incl. the UTF-8-flagged 'Trovão') get None.
+    """
+    import re
+    ent = rawmap.get(name)
+    if ent is None:
+        ent = skelmap.get(re.sub(r"[^\x00-\x7f]", "", name))
+    if ent is None:
+        # last resort for a GBK user-defined byte whose trail byte is ASCII
+        # (e.g. 0xA2 0x6E -> one PUA char): match original raw by the ASCII
+        # prefix before the first non-ASCII char and suffix after the last.
+        m = re.search(r"[^\x00-\x7f]", name)
+        if m:
+            prefix = name[:m.start()].encode("ascii")
+            suffix = name[m.end():].encode("ascii", errors="ignore")
+            cands = [(r, fl) for r, fl in rawmap.values()
+                     if r.startswith(prefix) and r.endswith(suffix)
+                     and len(r) - len(prefix) - len(suffix) <= 4]
+            if len(cands) == 1:
+                ent = cands[0]
+    if ent is None:
+        return None
+    raw, flag = ent
+    try:
+        sb, sf = name.encode("gbk"), 0
+    except UnicodeEncodeError:
+        sb, sf = name.encode("utf-8"), 0x800
+    if sb == raw and sf == (flag & 0x800):
+        return None  # simple rule already byte-faithful
+    if newname != name:
+        old_ext = os.path.splitext(name)[1].encode("ascii")
+        new_ext = os.path.splitext(newname)[1].encode("ascii")
+        if raw.endswith(old_ext):
+            raw = raw[:-len(old_ext)] + new_ext
+    return raw, flag
+
+
 def phase_assemble(results):
     print("== phase: assemble + marshal verify ==")
     per_ext = collections.defaultdict(lambda: [0, 0, 0])  # ext -> [count, raw, zip]
     deleted = []
     marshal_ok = 0
+    nonmarshal = []
     fallbacks = []
     audio_fallbacks = []
+    rawmap, skelmap = load_original_raw_names()
     with zipfile.ZipFile(SRC) as zin, zipfile.ZipFile(DST, "w", allowZip64=True) as zout:
+        # original .webp entries pass through unchanged; a .png converting to
+        # the same .webp name would collide (e.g. digital.png + digital.webp),
+        # so keep such a .png verbatim instead.
+        reserved_webp = {i.filename for i in zin.infolist() if i.filename.lower().endswith(".webp")}
         for info in zin.infolist():
             name = info.filename
             kind = classify(name)
@@ -313,17 +414,29 @@ def phase_assemble(results):
                         audio_fallbacks.append((name, st[1]))
                 else:
                     newname = out_name(name, kind)
-                    payload = (STAGING / newname).read_bytes()
+                    if kind == "png" and newname in reserved_webp:
+                        # name collision with an original .webp: keep PNG verbatim
+                        newname = name
+                        payload = zin.read(name)
+                        fallbacks.append(name)
+                    else:
+                        payload = (STAGING / newname).read_bytes()
             else:
                 newname = name
                 payload = zin.read(name)
             if newname.lower().endswith((".rxdata", ".dat")):
-                if payload[:2] != b"\x04\x08":
-                    sys.exit(f"ABORT: bad Marshal head in {newname}: {payload[:2].hex()}")
-                marshal_ok += 1
-            ni = zipfile.ZipInfo(newname, date_time=info.date_time)
+                if payload[:2] == b"\x04\x08":
+                    marshal_ok += 1
+                elif newname.lower().startswith("data/"):
+                    sys.exit(f"ABORT: bad Marshal head in game data {newname}: {payload[:2].hex()}")
+                else:
+                    # runtime saves (存档/*.rxdata) are not Marshal 4.8 game data;
+                    # keep verbatim, record for the report.
+                    nonmarshal.append((newname, payload[:2].hex()))
+            ni = GBKZipInfo(newname, date_time=info.date_time)
             ni.compress_type = zipfile.ZIP_DEFLATED
             ni.external_attr = info.external_attr
+            ni.raw_override = resolve_raw_override(name, newname, rawmap, skelmap)
             zout.writestr(ni, payload)
             ext = os.path.splitext(newname)[1].lower() or "(none)"
             e = per_ext[ext]
@@ -331,12 +444,15 @@ def phase_assemble(results):
             e[1] += len(payload)
             e[2] += ni.compress_size
     print(f"  marshal heads OK: {marshal_ok}")
+    print(f"  non-Marshal rxdata kept verbatim (runtime saves): {len(nonmarshal)}")
+    for n, h in nonmarshal:
+        print(f"    {n}: head {h}")
     print(f"  deleted entries: {len(deleted)}")
     print(f"  png fallbacks: {len(fallbacks)}")
     print(f"  audio fallbacks (source kept verbatim): {len(audio_fallbacks)}")
     for n, s in audio_fallbacks[:10]:
         print(f"    {n}: {s}")
-    return per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks
+    return per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks, nonmarshal
 
 
 _ZDST = None
@@ -421,7 +537,7 @@ def phase_verify(workers, lenient):
 
 
 def write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results,
-                 elapsed, audio_fallbacks, warn):
+                 elapsed, audio_fallbacks, warn, nonmarshal):
     plain_size = SRC.stat().st_size
     slim_size = DST.stat().st_size
     with zipfile.ZipFile(SRC) as z:
@@ -467,6 +583,9 @@ def write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, resul
     lines.append("")
     lines.append("== verification ==")
     lines.append(f"marshal 4.8 heads: {marshal_ok} OK")
+    lines.append(f"non-Marshal rxdata kept verbatim (runtime saves): {len(nonmarshal)}")
+    for n, h in nonmarshal:
+        lines.append(f"  {n}: head {h}")
     lines.append(f"webp Pillow open+verify: {n_webp} OK")
     lines.append(f"audio ffprobe (ogg container): {n_audio} OK")
     lines.append(f"png pixel-exact fallbacks: {len(fallbacks)}")
@@ -516,10 +635,10 @@ def main():
     if args.samples_only:
         return
     results = phase_convert(args.workers, args.fresh)
-    per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks = phase_assemble(results)
+    per_ext, deleted, marshal_ok, fallbacks, audio_fallbacks, nonmarshal = phase_assemble(results)
     n_webp, n_audio, warn = phase_verify(args.workers, {n for n, _ in audio_fallbacks})
     write_report(per_ext, deleted, marshal_ok, fallbacks, n_webp, n_audio, results,
-                 time.time() - t0, audio_fallbacks, warn)
+                 time.time() - t0, audio_fallbacks, warn, nonmarshal)
     print(f"DONE: {DST} ({DST.stat().st_size/1e6:.1f} MB) in {(time.time()-t0)/60:.1f} min")
 
 
