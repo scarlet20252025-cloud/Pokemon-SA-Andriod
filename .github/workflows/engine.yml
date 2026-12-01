@@ -1,0 +1,151 @@
+name: Engine arm64 drop-in (SAplay)
+
+# Builds ONLY lib/arm64-v8a/libmkxp-z.so + libruby.so from the pinned upstream
+# submodule, with the SAplay JNI contract overlay applied. No APK, no Gradle:
+# the two .so are dropped into the existing SAplay APK by the parent pipeline
+# (docs/06-B线自编引擎.md). Stock SAplay libSDL2/libopenal/SDL2_* are kept.
+
+on:
+  workflow_dispatch:
+    inputs:
+      opt:
+        description: 'Optimization profile (o2 = upstream flags; o3lto = -O3 + ThinLTO)'
+        type: choice
+        options: [o2, o3lto]
+        default: o2
+  push:
+    paths:
+      - 'engine-patches/**'
+      - '.github/workflows/engine.yml'
+      - '.gitmodules'
+      - 'vendor/saplay-exports/**'
+      - 'tools/check_dropin_symbols.py'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      ENGINE: engine/mkxp-z-android-reworked
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Load versions from submodule deps.json
+        run: python3 "$ENGINE/tools/deps.py" ci-env >> "$GITHUB_ENV"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y build-essential cmake autoconf automake libtool \
+            pkg-config bison xxd wget git unzip python3
+
+      # Host Ruby 3.1 is required to cross-compile Ruby 3.1 (mkxp-z patched branch).
+      - name: Set up host Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ env.RUBY_VERSION }}
+
+      # ndk-build itself needs no JDK; kept for parity with upstream CI and a
+      # possible future APK-packaging step.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JDK_VERSION }}
+          distribution: temurin
+
+      - name: Install Android NDK r25c
+        run: |
+          SDKBIN=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
+          yes | "$SDKBIN/sdkmanager" --licenses > /dev/null || true
+          "$SDKBIN/sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}" > /dev/null
+          NDK="$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ARCH=linux-x86_64" >> "$GITHUB_ENV"
+          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Cache cross-built native deps
+        id: cache-native
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ENGINE }}/app/jni/build-arm64-v8a
+          key: native-arm64-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('engine/mkxp-z-android-reworked/deps.json', 'engine/mkxp-z-android-reworked/app/jni/Makefile', 'engine/mkxp-z-android-reworked/app/jni/get_deps.sh') }}
+
+      - name: Download dependency sources (SDL2, ruby, openssl, ...)
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        working-directory: ${{ env.ENGINE }}/app/jni
+        run: bash get_deps.sh
+
+      - name: Cross-build native deps (pixman iconv openal openssl ruby)
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        working-directory: ${{ env.ENGINE }}/app/jni
+        run: make ABI=arm64-v8a
+
+      - name: Apply SAplay contract patches
+        run: bash engine-patches/apply-patches.sh --opt=${{ inputs.opt || 'o2' }}
+
+      - name: Generate embedded assets/shaders (xxd)
+        working-directory: ${{ env.ENGINE }}/app/jni/mkxp-z
+        run: sh make_xxd.sh
+
+      - name: ndk-build (arm64-v8a only)
+        working-directory: ${{ env.ENGINE }}
+        run: |
+          "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=null \
+            APP_BUILD_SCRIPT="$PWD/app/jni/Android.mk" \
+            NDK_APPLICATION_MK="$PWD/app/jni/Application.mk" \
+            APP_ABI=arm64-v8a \
+            NDK_LIBS_OUT="$PWD/dist/libs" NDK_OUT="$PWD/dist/obj" \
+            -j"$(nproc)"
+
+      - name: Verify drop-in contract
+        working-directory: ${{ env.ENGINE }}
+        run: |
+          set -euo pipefail
+          LIB=dist/libs/arm64-v8a
+          test -f "$LIB/libmkxp-z.so"
+          test -f "$LIB/libruby.so"
+          # Android packages only "libruby.so": SONAME must not be versioned.
+          llvm-readelf -d "$LIB/libruby.so" | grep -q 'Library soname: \[libruby.so\]'
+          # 16 KB ELF alignment (Android 15+ 16 KB page devices).
+          for so in "$LIB/libmkxp-z.so" "$LIB/libruby.so"; do
+            align=$(llvm-readelf -lW "$so" | awk '/LOAD/ {print $NF; exit}')
+            echo "$so align=$align"
+            [ "$align" = "0x4000" ] || [ "$align" = "0x10000" ] || { echo "::error::$so not 16 KB aligned"; exit 1; }
+          done
+          # DT_NEEDED must stay inside the SAplay stock library set + system libs.
+          llvm-readelf -d "$LIB/libmkxp-z.so" | grep NEEDED | tee needed.txt
+          if grep -q 'libfluidsynth' needed.txt; then echo '::error::unexpected fluidsynth NEEDED'; exit 1; fi
+          if grep -Eq 'libruby\.so\.' needed.txt; then echo '::error::versioned libruby NEEDED'; exit 1; fi
+          # Exactly one JNI export, carrying the SAplay shell package name.
+          llvm-nm -D --defined-only "$LIB/libmkxp-z.so" | grep ' Java_' | tee jni-exports.txt
+          [ "$(wc -l < jni-exports.txt)" -eq 1 ]
+          grep -q 'Java_com_saplay_rpgm_MainActivity_nativeRequestQuit' jni-exports.txt
+          # Every undefined symbol that must resolve against a SAplay stock
+          # library is checked against the committed export name lists.
+          llvm-nm -D --undefined-only "$LIB/libmkxp-z.so" > "$GITHUB_WORKSPACE/nm-undefined.txt"
+          python3 "$GITHUB_WORKSPACE/tools/check_dropin_symbols.py" \
+            --exports "$GITHUB_WORKSPACE/vendor/saplay-exports" \
+            --undefined "$GITHUB_WORKSPACE/nm-undefined.txt"
+
+      - name: Upload drop-in pair
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-arm64-v8a-${{ inputs.opt || 'o2' }}
+          path: |
+            ${{ env.ENGINE }}/dist/libs/arm64-v8a/libmkxp-z.so
+            ${{ env.ENGINE }}/dist/libs/arm64-v8a/libruby.so
+          retention-days: 30
+
+      # Fallback bundle: if a future symbol gate ever forces replacing a stock
+      # SDL/OpenAL lib too, the full self-built set is already here.
+      - name: Upload full self-built libs (fallback)
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-libs-full-arm64-v8a
+          path: ${{ env.ENGINE }}/dist/libs/arm64-v8a/
+          retention-days: 7

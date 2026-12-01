@@ -1,0 +1,16 @@
+Sound_AvailableDecoders
+Sound_ClearError
+Sound_Decode
+Sound_DecodeAll
+Sound_FreeSample
+Sound_GetDuration
+Sound_GetError
+Sound_GetLinkedVersion
+Sound_Init
+Sound_NewSample
+Sound_NewSampleFromFile
+Sound_NewSampleFromMem
+Sound_Quit
+Sound_Rewind
+Sound_Seek
+Sound_SetBufferSize

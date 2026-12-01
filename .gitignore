@@ -9,8 +9,8 @@ Game.exe
 *.dll
 *.so
 
-# 引擎源码暂以独立克隆管理（后续转 submodule 再入库）
-engine/
+# 引擎源码 = git submodule（engine/mkxp-z-android-reworked → BookerRues9/mkxp-z-android-reworked）
+# 本地临时克隆备份放 work/（已忽略），不要放回 engine/ 下
 # 反编译工作区（含作者版权物，不入库）
 work/
 # 工具二进制（用脚本按需下载）

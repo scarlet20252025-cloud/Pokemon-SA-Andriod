@@ -1,0 +1,57 @@
+# engine-patches — SAplay drop-in 契约补丁集
+
+对 submodule `engine/mkxp-z-android-reworked`（上游 BookerRues9/mkxp-z-android-reworked，
+钉住 commit `a36f0d6d77dc84bd531f5c4ce2a88a15337e1e3f`）的**覆盖文件式**补丁。
+
+## 用法
+
+```bash
+git submodule update --init --depth 1
+engine-patches/apply-patches.sh                 # 默认 o2：只打契约补丁
+engine-patches/apply-patches.sh --opt=o3lto     # 追加 -O3 + ThinLTO 的 Application.mk
+engine-patches/apply-patches.sh --engine-dir=/path/to/checkout   # 本地实验用
+```
+
+**幂等**：覆盖式 cp，重跑任意次结果逐字节相同；不依赖 `patch` 的 fuzz/反向检测。
+CI（`.github/workflows/engine.yml`）在 `get_deps.sh` 之后、`make_xxd.sh`/ndk-build 之前调用。
+注意：overlay 只加不删——本地从 `o3lto` 切回 `o2` 需先
+`git -C engine/mkxp-z-android-reworked checkout -- app/jni/Application.mk`
+（CI 每次 fresh checkout，无此问题）。overlay 文件一律 LF 行尾（Linux make 不容 CRLF）。
+
+## 内容
+
+| 覆盖文件 | 作用 |
+|---|---|
+| `files/app/jni/mkxp-z/binding/android-binding.cpp` | 唯一 JNI 导出 `Java_com_hatkid_mkxpz_MainActivity_nativeRequestQuit` → `Java_com_saplay_rpgm_MainActivity_nativeRequestQuit`（SAplay 壳包名 `com.saplay.rpgm`）。其余逐字节同上游 |
+| `files-o3lto/app/jni/Application.mk` | 仅 `--opt=o3lto` 应用：`-O2`→`-O3`，`APP_CFLAGS`/`APP_LDFLAGS` 加 `-flto=thin`；其余（release/c++_static/16KB 对齐）保持上游 |
+
+## 为什么契约补丁只有这一处
+
+取证与脚本扫描结论（详见 `docs/06-B线自编引擎.md`）：
+
+- SAplay 壳 `MainActivity` **没有任何自有 native 声明**；Java→native 全走
+  `libSDL2.so` 的 `Java_org_libsdl_app_SDLActivity_*`（保留 SAplay 原版 libSDL2.so）。
+  SAplay 的 `libmkxp-z.so` 本身**零 `Java_*` 导出、无 JNI_OnLoad/RegisterNatives**。
+- native→Java 回调（`getSystemLanguage`/`hasVibrator`/`vibrate`/`vibrateStop`/
+  `inMultiWindow`/静态 `GAME_PATH`）上游与 SAplay 壳**签名逐一对上**，无需改。
+- `httpFetch(String)` 是 SAplay 引擎 HTTPLite 的**内部实现**；上游 HTTPLite 为 native
+  实现（socket+OpenSSL），Ruby 层 API 与返回结构（`{status,body,headers}` Hash）与
+  游戏脚本用法（`ret[:status]`/`ret[:body]`）一致 → 不需要接 Java httpFetch。
+- `Android.bridge(String,byte[])` 仅 OneShot 兼容层使用；宝可梦SA 脚本里的 `.bridge`
+  全是 `tile.bridge`/`$PokemonGlobal.bridge` 游戏逻辑，与 JNI 无关 → 保留上游实现
+  （SAplay 壳无 bridge 方法时上游已走 mID==NULL 安全分支）。
+- `saplayOpenUrl` / `pressex?` / `FileInt` / `WIRED`：脚本未调用引擎侧对应 API
+  （`pressex?` 为脚本自定义谓词）→ 不加绑定。
+
+## 上游 bump 后如何再生成 overlay
+
+```bash
+git -C engine/mkxp-z-android-reworked fetch --depth 1 origin <new-commit>
+git -C engine/mkxp-z-android-reworked checkout --detach <new-commit>
+# 契约 overlay：对新上游文件重放唯一改名
+sed 's/Java_com_hatkid_mkxpz_MainActivity_nativeRequestQuit/Java_com_saplay_rpgm_MainActivity_nativeRequestQuit/' \
+  engine/mkxp-z-android-reworked/app/jni/mkxp-z/binding/android-binding.cpp \
+  > engine-patches/files/app/jni/mkxp-z/binding/android-binding.cpp
+# o3lto overlay：对新的 Application.mk 重放 -O3/-flto=thin 两处编辑
+# 然后更新 apply-patches.sh 的 BASE_COMMIT 与 .gitmodules 钉住的 commit
+```
