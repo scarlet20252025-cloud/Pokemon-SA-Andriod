@@ -249,3 +249,13 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - 教训：验收链开头必须断言 `dumpsys package` 的 versionCode 等于目标 APK 的 versionCode
   （aapt2 dump badging 取），不等即中止；USB 掉线后的"成功"截图不可信。
 - 01:1x 已重新真正安装 slim-final（vc10316）复验中；MuMu 侧同步装 slim 验收。
+
+## slim 黑屏根因（2026-12-02 01:2x，真机 vc10316 实证）
+
+- 症状：slim 首启即黑屏（触摸 overlay 在、进程活、无 Ruby 弹窗、E 级零日志）。
+- 根因：上游 `main.cpp:343` `imgFlags = IMG_INIT_PNG | IMG_INIT_JPG`，**未初始化 WEBP**；
+  slim 的 36,048 张 .webp 位图全部加载失败 → 场景无贴图全黑。
+  （filesystem openRead 按 basename 匹配扩展名无关，故 .webp 能被找到，但 IMG_LoadTyped_RW 解码失败。）
+- 修复 `60e92b1`：覆盖层 main.cpp 加 `#ifdef IMG_INIT_WEBP imgFlags |= IMG_INIT_WEBP`；
+  同 commit 把 DeployActivity 部署提示改为按 assets/game.zip 实际大小显示（slim 约 1.1GB，不再写死 2.4GB）。
+- 教训：**换资产格式必须同时验证解码器初始化路径**；webp CI 门禁只查了符号/静态链，没查 IMG_Init 旗标。
