@@ -291,8 +291,9 @@ static void mriBindingInit()
 
 	/* SAplay fork compatibility: Marshal.neverload flag (FileTests sets it
 	 * on the Game.rgssad path; plain-data deployments never reach it). */
-	_rb_define_module_function(rb_mMarshal, "neverload", mkxpMarshalNeverLoad);
-	_rb_define_module_function(rb_mMarshal, "neverload=", mkxpMarshalNeverLoadSet);
+	VALUE mMarshal = rb_const_get(rb_cObject, rb_intern("Marshal"));
+	_rb_define_module_function(mMarshal, "neverload", mkxpMarshalNeverLoad);
+	_rb_define_module_function(mMarshal, "neverload=", mkxpMarshalNeverLoadSet);
 
 	_rb_define_method(rb_cString, "to_utf8", mkxpStringToUTF8);
 	_rb_define_method(rb_cString, "to_utf8!", mkxpStringToUTF8Bang);
