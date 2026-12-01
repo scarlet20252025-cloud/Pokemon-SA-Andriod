@@ -90,3 +90,16 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   崩溃后用 `MuMuManager.exe control -v 1 launch` 重启（数据在 VM 镜像里不丢，但 app 私有目录随卸载清）。
 - 坑 5：PS 5.1 读无 BOM 的 .ps1 按 ANSI → 脚本里的中文正则静默失效（measure-boot 把"载入"判成 scan、
   护栏漏中文报错）。**工具脚本一律 ASCII 源码**，中文匹配用运行时 `[char]` 码拼。
+
+## 终验链（chain2，2026-12-01 17:5x–18:1x，VM 重启后）
+
+- plain 终版（vc10311，含 fluidsynth 预加载）：**MIDI loaded ok**（logcat 不再报 disabled）；标题渲染✔。
+  热启动 wall 10.7s（VM 刚重启、页缓存冷）；chain1 同构包在暖 VM 上 wall 4.2s → **暖机热启动 ≈4-6s**。
+- plain-b（自编 -O2 引擎 + fluidsynth）：**MIDI loaded ok**、部署 46,602 完整、进标题✔；
+  但热启动 wall **15.0s / 6.2s（两次）**，明显慢于 A 线。
+- **根因（关键性能发现）**：pathCache **磁盘**缓存是 SAplay 作者 fork 的私有增量
+  （`.saplay_pathcache.bin` + 中文日志）；上游 reworked 只有内存 case-fold map
+  （filesystem.cpp createPathCache）→ B 线每次启动全量 stat 4.6 万文件（ext4 ≈8s）。
+  对策：clean-room 给上游补磁盘持久化 pathCache（engine-patches 覆盖补丁，子代理进行中）；
+  补上之前 **日常自用首选 A 线明文包**（有磁盘缓存 + 零解密），B 线作全开源兜底。
+- MuMu 翻译环境 + VM 冷暖状态使热启动绝对值有 ±3s 噪声；跨变体对比需同 VM 状态连测。
