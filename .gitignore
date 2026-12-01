@@ -32,3 +32,4 @@ _probe/
 tmp/
 *.log
 tools/baksmali.jar
+__pycache__/
