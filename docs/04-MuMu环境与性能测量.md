@@ -240,3 +240,12 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - **安装门禁死锁坑（2026-12-02 00:2x）**：`adb install` 在 vivo「继续安装」GUI 弹出期间**阻塞不返回**，
   因此「install 返回后再检查 pm path 再点门禁」的串行写法会死锁；必须**并发**点门禁
   （install 放后台 job，20s 后 input tap 540 2210），或人工点。b9/plain-v2 两次都靠人工/并发解死锁。
+
+## 更正（2026-12-02 01:1x）：slim 首轮"真机验收"无效
+
+- 00:50 的 slim 验收链启动时真机 USB 已掉线：uninstall/install/am start 全部失败，
+  复连后链内 force-stop+launch 实际拉起的是**仍装着的 plain-v2（vc10315）**，
+  故 verify-slim.png / 57.1/55.7fps / 23.6s 全是 plain-v2 的数字，**slim 当时并未装上真机**。
+- 教训：验收链开头必须断言 `dumpsys package` 的 versionCode 等于目标 APK 的 versionCode
+  （aapt2 dump badging 取），不等即中止；USB 掉线后的"成功"截图不可信。
+- 01:1x 已重新真正安装 slim-final（vc10316）复验中；MuMu 侧同步装 slim 验收。
