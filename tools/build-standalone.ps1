@@ -2,6 +2,9 @@
 #   -Mode direct : launcher = MainActivity, game data stays external (/storage/emulated/0/mkxp-z)
 #   -Mode deploy : launcher = DeployActivity, embeds -GameZip into assets, first-run extract to private dir
 #   -FromUnsigned: skip rebuild, reuse work/pksa-unsigned.apk (inject dex + align + sign only)
+#   -CoverPng <path>: optional cover image; tools/apply-cover.py (Pillow) overwrites all
+#          launcher icon densities in work/saplay-decompiled/res before the apktool build
+#          (legacy + adaptive foreground/background/monochrome; previews in work/icon-preview).
 # Prereqs: work/saplay-decompiled (apktool d), tools/apktool.jar,
 #          E:\Android\Sdk (platforms;android-35, build-tools;35.0.0), JDK21.
 # NOTE: app label (strings.xml app_name) is maintained directly in the decompiled tree, not here.
@@ -11,7 +14,8 @@ param(
     [string]$OutTag = '',
     [string]$ExtraLibDir = '',
     [switch]$BypassOfficial,
-    [switch]$FromUnsigned
+    [switch]$FromUnsigned,
+    [string]$CoverPng = ''
 )
 $ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
 $repo = 'E:\Games\Pokemon-SA-Andriod'
@@ -27,6 +31,16 @@ $dex = "$repo\work\deploy-dex"
 if (-not $FromUnsigned) {
     Write-Output "[1] manifest ($Mode)"
     Copy-Item "$repo\app-shell\manifests\AndroidManifest-$Mode.xml" "$work\AndroidManifest.xml" -Force
+
+    if ($CoverPng -ne '') {
+        Write-Output '[1c] cover -> launcher icons (all densities)'
+        $cover = $CoverPng
+        if (-not (Test-Path $cover)) { $cover = Join-Path $repo $CoverPng }
+        if (-not (Test-Path $cover)) { throw "CoverPng not found: $CoverPng" }
+        $cover = (Resolve-Path $cover).ProviderPath
+        & python "$repo\tools\apply-cover.py" $cover "$work\res" --preview "$repo\work\icon-preview"
+        if ($LASTEXITCODE -ne 0) { throw 'apply-cover.py failed' }
+    }
 
     if ($BypassOfficial) {
         # Plaintext-script variant: author's verify() rejects plain scripts (sha256 + firstPlainSample).
