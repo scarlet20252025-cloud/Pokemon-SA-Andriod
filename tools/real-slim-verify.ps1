@@ -4,7 +4,8 @@
 param(
     [string]$Serial = '6e870b85',
     [Parameter(Mandatory=$true)][string]$Apk,
-    [string]$Tag = 'slim'
+    [string]$Tag = 'slim',
+    [int]$ExpectVc = 0
 )
 $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
 $root = 'E:\Games\Pokemon-SA-Andriod'
@@ -19,6 +20,12 @@ Start-Sleep -Seconds 20
 Wait-Job $ij | Out-Null
 Receive-Job $ij
 Remove-Job $ij -Force
+if ($ExpectVc -gt 0) {
+    $vc = (& $adb -s $Serial shell dumpsys package com.saplay.rpgm 2>$null | Select-String -Pattern 'versionCode=(\d+)' | Select-Object -First 1)
+    $got = if ($vc) { [int]$vc.Matches[0].Groups[1].Value } else { 0 }
+    if ($got -ne $ExpectVc) { throw "installed versionCode $got != expected $ExpectVc (install silently failed? USB drop?)" }
+    Write-Output "versionCode assert OK: $got"
+}
 & $adb -s $Serial shell appops set com.saplay.rpgm MANAGE_EXTERNAL_STORAGE allow | Out-Null
 & $adb -s $Serial logcat -c | Out-Null
 & $adb -s $Serial shell am start -n com.saplay.rpgm/.DeployActivity | Out-Null
