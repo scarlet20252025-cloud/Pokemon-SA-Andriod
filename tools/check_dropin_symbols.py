@@ -31,6 +31,9 @@ RULES = [
     (re.compile(r'^(_Z|__cxa|_Unwind|operator)'), 'libc++_shared'),
 ]
 BLACKLIST = re.compile(r'^(fluid_|new_fluid_|delete_fluid_|g_[a-z]|glib_|httplib)')
+# Bionic libc (not libc++) provides the atexit/finalize part of the __cxa family;
+# with c++_static the rest (__cxa_guard_*, __cxa_throw, ...) is linked in already.
+SYSTEM_CXA = re.compile(r'^__cxa_(atexit|finalize|thread_atexit)')
 
 
 def main():
@@ -47,6 +50,9 @@ def main():
         if not parts:
             continue
         sym = parts[-1].split('@')[0]
+        if SYSTEM_CXA.match(sym):
+            system.append(sym)
+            continue
         lib = next((lib for rx, lib in RULES if rx.match(sym)), None)
         if lib is None:
             if BLACKLIST.match(sym):
