@@ -8,6 +8,8 @@ param(
 )
 $repo = 'E:\Games\Pokemon-SA-Andriod'
 $bt = 'E:\Android\Sdk\build-tools\35.0.0'
+$nlib = @(Get-ChildItem (Join-Path $LibDir 'lib') -Recurse -File -ErrorAction SilentlyContinue).Count
+if ($nlib -eq 0) { throw "LibDir has no lib/<abi> files: $LibDir (refusing to emit a fake engine-swapped APK)" }
 $tmp = "$repo\work\inject-tmp.apk"
 $aligned = "$repo\work\inject-aligned.apk"
 Copy-Item $Apk $tmp -Force
