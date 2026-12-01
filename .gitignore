@@ -17,6 +17,7 @@ work/
 tools/apktool.jar
 tools/jadx/
 tools/jadx.zip
+tools/vendor/
 
 # 构建产物
 build/

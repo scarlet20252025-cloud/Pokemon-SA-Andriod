@@ -1,9 +1,12 @@
 name: Engine arm64 drop-in (SAplay)
 
-# Builds ONLY lib/arm64-v8a/libmkxp-z.so + libruby.so from the pinned upstream
-# submodule, with the SAplay JNI contract overlay applied. No APK, no Gradle:
-# the two .so are dropped into the existing SAplay APK by the parent pipeline
-# (docs/06-B线自编引擎.md). Stock SAplay libSDL2/libopenal/SDL2_* are kept.
+# Builds lib/arm64-v8a/libmkxp-z.so + libruby.so + libSDL2_image.so from the
+# pinned upstream submodule, with the SAplay JNI contract overlay applied.
+# No APK, no Gradle: the three .so are dropped into the existing SAplay APK by
+# the parent pipeline (docs/06-B线自编引擎.md). Stock SAplay libSDL2/libopenal/
+# SDL2_ttf/SDL2_sound are kept; libSDL2_image.so is REPLACED because the stock
+# one is stb_image-only (its IMG_*WEBP exports are stubs) and the slim zip
+# needs real WebP decoding (docs/10-体积压缩.md, engine-patches/enable-webp.sh).
 
 on:
   workflow_dispatch:
@@ -83,6 +86,12 @@ jobs:
         working-directory: ${{ env.ENGINE }}/app/jni
         run: bash get_deps.sh
 
+      # Slim-zip support: flip SDL2_image SUPPORT_WEBP on and clone the libwebp
+      # fork/tag pinned by SDL_image's .gitmodules. Touches only get_deps clone
+      # dirs, no submodule-tracked file (engine-patches/enable-webp.sh).
+      - name: Enable WebP in SDL2_image (slim zip support)
+        run: bash engine-patches/enable-webp.sh
+
       - name: Cross-build native deps (pixman iconv openal openssl ruby)
         if: steps.cache-native.outputs.cache-hit != 'true'
         working-directory: ${{ env.ENGINE }}/app/jni
@@ -112,10 +121,11 @@ jobs:
           LIB=dist/libs/arm64-v8a
           test -f "$LIB/libmkxp-z.so"
           test -f "$LIB/libruby.so"
+          test -f "$LIB/libSDL2_image.so"
           # Android packages only "libruby.so": SONAME must not be versioned.
           llvm-readelf -d "$LIB/libruby.so" | grep -q 'Library soname: \[libruby.so\]'
           # 16 KB ELF alignment (Android 15+ 16 KB page devices).
-          for so in "$LIB/libmkxp-z.so" "$LIB/libruby.so"; do
+          for so in "$LIB/libmkxp-z.so" "$LIB/libruby.so" "$LIB/libSDL2_image.so"; do
             align=$(llvm-readelf -lW "$so" | awk '/LOAD/ {print $NF; exit}')
             echo "$so align=$align"
             [ "$align" = "0x4000" ] || [ "$align" = "0x10000" ] || { echo "::error::$so not 16 KB aligned"; exit 1; }
@@ -134,6 +144,19 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/check_dropin_symbols.py" \
             --exports "$GITHUB_WORKSPACE/vendor/saplay-exports" \
             --undefined "$GITHUB_WORKSPACE/nm-undefined.txt"
+          # libSDL2_image.so gate: webp STATIC (no libwebp NEEDED), real WEBP
+          # loader exported, size well above the 264,848 B stb-only stock build,
+          # and every undefined symbol resolves against stock SDL2/system libs.
+          llvm-readelf -d "$LIB/libSDL2_image.so" | grep NEEDED | tee needed-image.txt
+          if grep -q 'libwebp' needed-image.txt; then echo '::error::libwebp must be static'; exit 1; fi
+          llvm-nm -D --defined-only "$LIB/libSDL2_image.so" | grep -q 'IMG_LoadWEBP_RW'
+          sz=$(stat -c%s "$LIB/libSDL2_image.so")
+          echo "libSDL2_image.so size=$sz (stock stb-only: 264848)"
+          [ "$sz" -gt 350000 ] || { echo "::error::libSDL2_image.so too small — webp not linked?"; exit 1; }
+          llvm-nm -D --undefined-only "$LIB/libSDL2_image.so" > "$GITHUB_WORKSPACE/nm-undefined-image.txt"
+          python3 "$GITHUB_WORKSPACE/tools/check_dropin_symbols.py" \
+            --exports "$GITHUB_WORKSPACE/vendor/saplay-exports" \
+            --undefined "$GITHUB_WORKSPACE/nm-undefined-image.txt"
 
       - name: Upload drop-in pair
         uses: actions/upload-artifact@v4
@@ -142,6 +165,7 @@ jobs:
           path: |
             ${{ env.ENGINE }}/dist/libs/arm64-v8a/libmkxp-z.so
             ${{ env.ENGINE }}/dist/libs/arm64-v8a/libruby.so
+            ${{ env.ENGINE }}/dist/libs/arm64-v8a/libSDL2_image.so
           retention-days: 30
 
       # Fallback bundle: if a future symbol gate ever forces replacing a stock

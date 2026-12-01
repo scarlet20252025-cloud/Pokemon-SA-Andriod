@@ -26,6 +26,16 @@ CI（`.github/workflows/engine.yml`）在 `get_deps.sh` 之后、`make_xxd.sh`/n
 | `files/app/jni/mkxp-z/src/filesystem/filesystem.{cpp,h}`、`src/config.{cpp,h}`、`src/sharedstate.cpp` | **磁盘持久化 pathCache**（clean-room，非 SAplay 私有格式）：首启全量扫描后把 lower→mixed 映射写到游戏目录**父目录**的 `.mkxp_pathcache.bin`（magic+version+stamp+length-prefixed 条目），热启动校验 stamp（挂载序 + 各目录**排序后条目名列表**摘要 + 文件数 + 归档 mtime/size，readdir d_type 读取、不依赖目录 mtime）命中即跳过 4.6 万文件全量 stat。**运行时数据排除**（v2，MuMu 实测修复）：`Save/`、`截图/` 目录与 `errorlog*.txt`、`*.log` 文件不计入 stamp/文件数（仍进缓存映射）——RPG Maker 每靴写存档/截图/日志，若计入会永久 stale；游戏数据增删改名仍失效。配置项 `pathCacheDisk`（默认 true，mkxp.json 可关，与 `pathCache` 独立）；父目录不可写/损坏/stale 自动回退全量重建；`allowSymlinks` 时禁用磁盘缓存。logcat tag `mkxp`：`pathCache: loaded N entries from disk` / `pathCache: disk cache stale or missing, rescanning` |
 | `files-o3lto/app/jni/Application.mk` | 仅 `--opt=o3lto` 应用：`-O2`→`-O3`，`APP_CFLAGS`/`APP_LDFLAGS` 加 `-flto=thin`；其余（release/c++_static/16KB 对齐）保持上游 |
 
+另有 **`enable-webp.sh`**（非 overlay 文件，CI 在 `get_deps.sh` 之后单独调用）：
+把 get_deps 克隆出来的 `SDL2_image/Android.mk` 的 `SUPPORT_WEBP ?= false` 翻成
+`true`，并按 SDL_image release-2.8.12 `.gitmodules` 钉住的 fork/tag
+（`libsdl-org/libwebp` `1.0.3-SDL`）克隆 libwebp 到 `SDL2_image/external/libwebp`，
+再注释掉 libwebp `Android.mk` 里会缺 png/jpeg 头文件的 `imageio` include。
+只动 get_deps 克隆目录（gitignored 依赖），**不碰 submodule 跟踪文件**。
+原因与取证见 `docs/10-体积压缩.md`：SAplay 库存 `libSDL2_image.so` 的
+`IMG_*WEBP` 导出是 stub（stb_image-only，264,848 B，无 libwebp 代码），
+slim 包的 WebP 素材必须靠自编 `libSDL2_image.so`（CI artifact 已含）解码。
+
 ## 为什么契约补丁只有这一处
 
 取证与脚本扫描结论（详见 `docs/06-B线自编引擎.md`）：
