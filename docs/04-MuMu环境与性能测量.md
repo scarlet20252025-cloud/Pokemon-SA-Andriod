@@ -67,3 +67,14 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - MuMu 的 adb 可 `adb root`（userdebug），能直接查 `/data/data/<pkg>/files` 核对部署完整性；
   但 adb shell 输出是 UTF-8，PS 控制台按 GBK 解码会乱码——取清单用 exec-out 或先改 OutputEncoding。
 - MIDI 仍缺（libfluidsynth.so.3），B 线处理。
+
+## 坑 3：zip 文件名是 GBK 无 UTF-8 标志（2026-12-01 17:1x，第三轮复测才定位）
+
+- 作者 zip 的非 ASCII 文件名是 **GBK 字节、flag bit 0x800 未置**（本地头实测
+  `Blue\xa1\xafs` = GBK 的 `Blue’s`）。Java `ZipInputStream` 默认 UTF-8 → 5,803 个名字变 U+FFFD，
+  其中 401 个因替换串碰撞互相覆盖 → 磁盘 46,201 / 期望 46,602，游戏缺资源但能进标题（ASCII 资源齐全）。
+- **Python 3.14 的 zipfile 会自动回退解码出正确中文**，导致"zip 与 Windows 目录差集为 0"的假阴性；
+  判编码必须读本地头原始字节（`header_offset+30` 起 namelen 字节），别信任何高层库的解码结果。
+- 修复：`new ZipInputStream(in, Charset.forName("GBK"))`（带 UTF-8 标志的条目仍按 UTF-8）+
+  名字含 U+FFFD 立即抛错 + expectedFiles 计数断言。三重防线后部署不完整会在首启直接报错而非静默缺资源。
+- 教训：跨语言 zip 互操作，**文件名编码是第一公民**；Windows 解压目录"看起来对"不代表 zip 字节是 UTF-8。

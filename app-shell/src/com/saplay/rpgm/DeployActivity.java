@@ -86,12 +86,18 @@ public class DeployActivity extends Activity {
             throw new IllegalStateException("mkdir failed: " + target);
         }
         InputStream in = getAssets().open(ASSET_ZIP);
-        ZipInputStream zis = new ZipInputStream(in);
+        // Author's zip stores GBK names WITHOUT the UTF-8 flag; Java's default
+        // UTF-8 decode turns them into U+FFFD and collides 401 files away.
+        // Entries that do carry the UTF-8 flag still decode as UTF-8.
+        ZipInputStream zis = new ZipInputStream(in, java.nio.charset.Charset.forName("GBK"));
         byte[] buf = new byte[262144];
         try {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
                 String name = e.getName();
+                if (name.indexOf(0xFFFD) >= 0) {
+                    throw new IllegalStateException("zip 文件名解码损坏: " + name);
+                }
                 File out = new File(target, name);
                 // zip-slip guard: canonical containment, NOT a naive ".." substring
                 // check (legit names like "Silph Co..ogg" contain "..").
