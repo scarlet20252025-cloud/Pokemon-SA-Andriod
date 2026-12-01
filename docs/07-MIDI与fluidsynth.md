@@ -57,6 +57,14 @@ curl.exe（schannel）下载 GitHub release 资产报 `curl: (35) SSL/TLS handsh
   linker 的 dlopen("libfluidsynth.so.3") 按 **已加载库的 SONAME** 命中 → 成功。
 门禁同时验 SONAME 与无 libc++_shared NEEDED。
 
+### 第二、三跑补坑（CI 46617808827 失败 → 46618438788 绿）
+
+- `CMAKE_SHARED_LINKER_FLAGS` 的 `-Wl,-soname` 被 fluidsynth 自己的 target 属性覆盖 → 改用
+  **patchelf --set-soname**（apt 装，CI +20s）。
+- 默认 `enable-openmp=on` 引入 **libomp.so**（Android 系统/SAplay 壳都没有）→ `-Denable-openmp=off`；
+  门禁加「NEEDED 只允许系统库」黑名单（libomp/libsndfile/liboboe/libogg/libvorbis/libFLAC/libopus）。
+- 最终 NEEDED：libm/liblog/libOpenSLES/libdl/libc，SONAME=libfluidsynth.so.3，10.3MB（c++_static）。
+
 ## 验收标准
 
 MuMu 装机后 logcat **不再出现** `Failed to load libfluidsynth.so.3`；进游戏后 mid 曲目可闻
