@@ -106,3 +106,7 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - enc 终版（保护原样 + fluidsynth）：**MIDI loaded ok**、check ok、设备文件计数 **46,607**
   （46,602 游戏文件 + marker/pathCache/首启生成物）；冷扫描写缓存 +18s、Ruby +25s；
   热启动 load +2.2s / ruby +6.1s / wall **8.5s**。三变体终验全绿（chain2 DONE 18:1x）。
+- b2（pathCache 补丁首版 dac8769）：首启 `wrote 46605 entries to disk`✔、缓存文件 3.9MB 落
+  `files/.mkxp_pathcache.bin`✔；但**每次热启动仍重扫**（`stale or missing`）→ wall 6.1–6.5s。
+  根因：游戏每靴写 `截图/errorlog.txt`（及 Save/），stamp 在扫描后采样、游戏随后改目录 → 永久失效。
+  修复规格已派子代理：stamp 排除 Save/截图/errorlog/*.log 子树与计数；复测预期 load 命中 + wall ≈4–5s。
