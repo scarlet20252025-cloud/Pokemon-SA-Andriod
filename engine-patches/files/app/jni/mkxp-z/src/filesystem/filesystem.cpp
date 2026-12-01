@@ -490,12 +490,20 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
  * cheap freshness stamp still matches.
  *
  * Stamp = FNV-1a over: the mount search path (order included), every
- * directory's (path, mtime) inside each directory mount, mtime+size of
- * every archive mount, and the total regular-file count. Directory
- * mtimes change on add/remove/rename -- exactly what a path cache cares
- * about; file CONTENT edits do not invalidate it. Only directories are
- * stat'ed; files are counted via readdir d_type, so validating the
- * stamp costs a small fraction of a full scan.
+ * directory's (path, sorted entry-name list) inside each directory
+ * mount, mtime+size of every archive mount, and the total regular-file
+ * count. Name lists catch add/remove/rename exactly and ignore content
+ * edits; no directory mtimes are used, so even creating an excluded
+ * runtime directory cannot disturb the stamp. Entries are read via
+ * readdir d_type (stat only as fallback), so validating the stamp costs
+ * a small fraction of a full scan.
+ *
+ * Runtime-data exclusion: RPG Maker games write saves (Save/),
+ * screenshots (截图/) and logs (errorlog*.txt, *.log) inside the game
+ * tree on every boot. Those entries are excluded from the stamp digest
+ * and the file count (they are still enumerated into the cache itself),
+ * so player saves / screenshots / logs never invalidate the cache,
+ * while game-data add/remove/rename still does.
  *
  * File layout (little-endian, same-device only):
  *   char[8] magic "MKXPPC01", u32 version, u64 stamp, u32 entryCount,
@@ -505,7 +513,8 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
  */
 
 static const char PATH_CACHE_MAGIC[8] = { 'M', 'K', 'X', 'P', 'P', 'C', '0', '1' };
-static const uint32_t PATH_CACHE_VERSION = 1;
+/* v2: stamp switched from dir-mtime digest to excluded-entry name digest */
+static const uint32_t PATH_CACHE_VERSION = 2;
 static const char *PATH_CACHE_FILENAME = ".mkxp_pathcache.bin";
 static const uint32_t PATH_CACHE_MAX_ENTRIES = 2000000;
 static const size_t PATH_CACHE_MAX_PATH = 512; /* matches fullPath[512] above */
@@ -519,32 +528,74 @@ static uint64_t pathCacheFnv1a(uint64_t h, const void *data, size_t len) {
   return h;
 }
 
-/* Walk one directory mount: record (relpath, mtime) of every directory
- * (including the mount root) and count regular files. Symlinks are
- * skipped; the disk cache is disabled entirely when allowSymlinks is on. */
+/* Runtime-data exclusion rules (hardcoded on purpose): RPG Maker games
+ * write player saves into Save/, screenshots into 截图/, and error logs
+ * (errorlog*.txt, *.log) somewhere in the game tree, often on EVERY boot
+ * and sometimes after the path-cache scan has finished. Including them
+ * in the stamp made the disk cache permanently stale on such games.
+ * Directory names compare case-insensitively per path component; 截图
+ * has no case, so it matches byte-exact (UTF-8). */
+static bool pathCacheCaseEq(const char *a, const char *b) {
+  while (*a && *b) {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+      return false;
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+static bool pathCacheHasPrefixCI(const char *s, const char *prefix) {
+  while (*prefix) {
+    if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*prefix))
+      return false;
+    ++s;
+    ++prefix;
+  }
+  return true;
+}
+
+static bool pathCacheHasSuffixCI(const char *s, size_t len, const char *suffix) {
+  size_t sl = strlen(suffix);
+  return len >= sl && pathCacheCaseEq(s + len - sl, suffix);
+}
+
+static bool pathCacheIsExcludedDir(const char *name) {
+  return pathCacheCaseEq(name, "save") ||
+         !strcmp(name, "\xe6\x88\xaa\xe5\x9b\xbe"); /* 截图 */
+}
+
+static bool pathCacheIsExcludedFile(const char *name) {
+  size_t len = strlen(name);
+  if (pathCacheHasSuffixCI(name, len, ".log"))
+    return true;
+  /* errorlog*.txt (including errorlog.txt itself) */
+  return len >= 12 && pathCacheHasPrefixCI(name, "errorlog") &&
+         pathCacheHasSuffixCI(name, len, ".txt");
+}
+
+/* Walk one directory mount: hash each directory's path plus its SORTED
+ * entry-name list (readdir order is not stable), excluding runtime data,
+ * and count the surviving regular files. Recurse into subdirectories in
+ * sorted order. No mtimes are read here: name lists catch add/remove/
+ * rename, ignore content edits, and stay stable when an excluded file or
+ * directory is created. Symlinks are skipped; the disk cache is disabled
+ * entirely when allowSymlinks is on. */
 static bool pathCacheWalkDir(const std::string &absDir, const std::string &rel,
-                             std::vector<std::pair<std::string, int64_t> > &dirs,
-                             uint64_t &fileCount, int depth) {
+                             uint64_t &hash, uint64_t &fileCount, int depth) {
   if (depth > 64)
     return false;
-
-  struct stat st;
-  if (stat(absDir.c_str(), &st))
-    return false;
-  dirs.push_back(std::make_pair(rel, static_cast<int64_t>(st.st_mtime)));
 
   DIR *d = opendir(absDir.c_str());
   if (!d)
     return false;
 
-  bool ok = true;
+  std::vector<std::string> names;
+  std::vector<std::string> subdirs;
   struct dirent *ent;
   while ((ent = readdir(d)) != 0) {
     if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
       continue;
-
-    std::string childAbs = absDir + "/" + ent->d_name;
-    std::string childRel = rel + "/" + ent->d_name;
 
     int type = DT_UNKNOWN;
 #ifdef _DIRENT_HAVE_D_TYPE
@@ -553,9 +604,9 @@ static bool pathCacheWalkDir(const std::string &absDir, const std::string &rel,
 
     if (type == DT_UNKNOWN) {
       struct stat cst;
-      if (lstat(childAbs.c_str(), &cst)) {
-        ok = false;
-        break;
+      if (lstat((absDir + "/" + ent->d_name).c_str(), &cst)) {
+        closedir(d);
+        return false;
       }
       if (S_ISDIR(cst.st_mode))
         type = DT_DIR;
@@ -566,17 +617,34 @@ static bool pathCacheWalkDir(const std::string &absDir, const std::string &rel,
     }
 
     if (type == DT_DIR) {
-      if (!pathCacheWalkDir(childAbs, childRel, dirs, fileCount, depth + 1)) {
-        ok = false;
-        break;
-      }
+      if (pathCacheIsExcludedDir(ent->d_name))
+        continue;
+      names.push_back(ent->d_name);
+      subdirs.push_back(ent->d_name);
     } else if (type == DT_REG) {
+      if (pathCacheIsExcludedFile(ent->d_name))
+        continue;
+      names.push_back(ent->d_name);
       ++fileCount;
     }
   }
 
   closedir(d);
-  return ok;
+
+  std::sort(names.begin(), names.end());
+  hash = pathCacheFnv1a(hash, rel.data(), rel.size());
+  for (size_t i = 0; i < names.size(); ++i)
+    hash = pathCacheFnv1a(hash, names[i].data(), names[i].size());
+
+  std::sort(subdirs.begin(), subdirs.end());
+  for (size_t i = 0; i < subdirs.size(); ++i) {
+    std::string childAbs = absDir + "/" + subdirs[i];
+    std::string childRel = rel + "/" + subdirs[i];
+    if (!pathCacheWalkDir(childAbs, childRel, hash, fileCount, depth + 1))
+      return false;
+  }
+
+  return true;
 }
 
 static bool pathCacheComputeStamp(uint64_t &stampOut) {
@@ -586,7 +654,6 @@ static bool pathCacheComputeStamp(uint64_t &stampOut) {
 
   uint64_t hash = 0xcbf29ce484222325ULL;
   uint64_t fileCount = 0;
-  std::vector<std::pair<std::string, int64_t> > dirs;
   bool ok = true;
 
   for (char **it = search; *it; ++it) {
@@ -600,7 +667,7 @@ static bool pathCacheComputeStamp(uint64_t &stampOut) {
     }
 
     if (S_ISDIR(st.st_mode)) {
-      if (!pathCacheWalkDir(*it, *it, dirs, fileCount, 0)) {
+      if (!pathCacheWalkDir(*it, *it, hash, fileCount, 0)) {
         ok = false;
         break;
       }
@@ -615,12 +682,6 @@ static bool pathCacheComputeStamp(uint64_t &stampOut) {
   if (!ok)
     return false;
 
-  /* readdir order is not stable; sort directory records before hashing */
-  std::sort(dirs.begin(), dirs.end());
-  for (size_t i = 0; i < dirs.size(); ++i) {
-    hash = pathCacheFnv1a(hash, dirs[i].first.data(), dirs[i].first.size());
-    hash = pathCacheFnv1a(hash, &dirs[i].second, sizeof(dirs[i].second));
-  }
   hash = pathCacheFnv1a(hash, &fileCount, sizeof(fileCount));
 
   stampOut = hash;
