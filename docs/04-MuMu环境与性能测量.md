@@ -236,3 +236,7 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   **不再出现 1024x768 缩水**（对照 b8 日志第二条即缩到 1024x768）。
 - 结论：`be160d8`（Android 忽略 REQUEST_WINRESIZE/WINREPOSITION/WINCENTER）为根因修复；
   M10 的 checkResize 主动查询保留作陈旧消息防线。b7 及更早 B 线包作废（左下）。
+
+- **安装门禁死锁坑（2026-12-02 00:2x）**：`adb install` 在 vivo「继续安装」GUI 弹出期间**阻塞不返回**，
+  因此「install 返回后再检查 pm path 再点门禁」的串行写法会死锁；必须**并发**点门禁
+  （install 放后台 job，20s 后 input tap 540 2210），或人工点。b9/plain-v2 两次都靠人工/并发解死锁。
