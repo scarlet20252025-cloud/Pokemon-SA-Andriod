@@ -59,6 +59,12 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
 - [x] M2.5 模拟器基线：原版 SAplay 进标题画面（MuMu 12 Android 15，docs/04）
 - [x] M3 直启补丁 APK（PKSA-direct，标题验证通过）
 - [x] M4 数据内嵌单 APK（deploy/明文两变体；ext4 冷扫描 8s vs FUSE 155s；GBK 名修复后 46,602 完整）
-- [x] M5 B 线：解密✔ + 自编 -O2 引擎 CI 绿✔ + drop-in 装机进标题✔（o3lto CI 亦绿）
-- [x] M6 收尾：README/docs/08✔；三变体终验全绿（MIDI✔/完整性✔/热启动✔）；增量更新未做（自用暂不需要）
-- [~] M7（新增）：B 线 clean-room 磁盘 pathCache 补丁（子代理+CI），补上后 B 线热启动对齐 A 线
+- [x] M5 B 线：解密✔ + 自编 -O2 引擎 CI 绿✔ + drop-in 符号契约✔（o3lto CI 亦绿）。
+      **更正**：MuMu 期「进标题✔」为误判（截图实为 Marshal 错误弹窗）；真机进标题见 M8。
+- [x] M6 收尾：README/docs/08✔；MuMu 三变体终验（MIDI✔/完整性✔）；增量更新未做（自用暂不需要）
+- [x] M7：clean-room 磁盘 pathCache（dac8769 → stamp v2 92ac7aa，CI 46627590187 绿；11 项冒烟）
+- [x] M8：全量明文（46,561 条目）+ SAplay fork Ruby API 补齐（53740f4/d96f4af，CI 46645710377 绿）→
+      **b6 真机真标题✔**（2026-12-01 20:44，shot-real-b6.png）；A 线真机真标题✔ + 热启动 22.8–23.9s
+- [x] M9（收尾）：b6 真机热启动 **22.1 / 24.2s**（logo 裁剪图像法）vs A 线 22.8–23.9s → **同设备 A/B 持平**；
+      弱 CPU 上热启动大头是 Ruby/Essentials 初始化而非文件扫描（两引擎都有磁盘 pathCache）。
+      B 线价值 = 全开源引擎 + GPL 合规路径，而非速度；README/PLAN/docs 定稿✔、present 最终包✔

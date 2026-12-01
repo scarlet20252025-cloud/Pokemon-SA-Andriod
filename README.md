@@ -17,10 +17,12 @@
   | `PKSA-direct.apk` | SAplay 原版 | 加密·外置 | 无 | 基线对照（MuMu 标题✔） |
   | `PKSA-deploy.apk` | SAplay 原版 | 加密·内嵌 | 有 | 保护原样（MuMu 标题✔） |
   | `PKSA-deploy-plain.apk` | SAplay 原版 | **全量明文**·内嵌 | 有 | **日常推荐**：真机真标题✔、热启动 22.8–23.9s |
-  | `PKSA-deploy-plain-b6.apk` | 自编 -O2 mkxp-z + fork API 补丁 + pathCache v2 | 全量明文·内嵌 | 有 | B 线正式候选，真机复测中 |
+  | `PKSA-deploy-plain-b6.apk` | 自编 -O2 mkxp-z + fork API 补丁 + pathCache v2 | 全量明文·内嵌 | 有 | **B 线正式包**：真机真标题✔、热启动 22.1/24.2s |
   | ~~b/b2/b3/b4/b5~~ | — | 半明文/缺 fork API | — | **作废**： Marshal 崩溃或鼠标 API 缺口（docs/04、06） |
 - **性能实测**：
-  - 真机（Snapdragon 710）A 线热启动 **22.8–23.9s**（图像法墙钟，干净标题参考图，MadMax 20/35 一致）；
+  - 真机（Snapdragon 710）A 线热启动 **22.8–23.9s**、B 线 b6 **22.1 / 24.2s** → **同设备 A/B 持平**：
+    弱 CPU 上热启动大头是 Ruby/Essentials 初始化（两引擎都有磁盘 pathCache，扫描已不是瓶颈）；
+    B 线价值在全开源引擎与 GPL 合规路径，不在速度；图像法墙钟，干净标题参考图 + logo 裁剪框；
   - MuMu（宿主 CPU 翻译 arm64）：外置 FUSE 冷扫描 **≈155s** → 私有 ext4 **≈8s（≈19×）**；暖机热启动 ≈4.2s；
     首启一次性解压 46,602 文件 ≈87s；**跨设备不比绝对值，只比同设备 A/B 差值**；
   - B 线弱 CPU 收益来源：pathCache v2 磁盘缓存命中跳过 4.6 万文件扫描（上游原本只有内存 map）+
