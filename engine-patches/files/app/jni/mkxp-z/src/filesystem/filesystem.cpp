@@ -21,6 +21,9 @@
 
 #include "filesystem.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include "util/boost-hash.h"
 #include "util/debugwriter.h"
 #include "util/exception.h"
@@ -1060,8 +1063,12 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
   if (data.physfsError)
     throw Exception(Exception::PHYSFSError, "PhysFS: %s", data.physfsError);
 
-  if (data.matchCount == 0)
+  if (data.matchCount == 0) {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG", "openRead NO MATCH '%s' (dir='%s')", filename, dir);
+#endif
     throw Exception(Exception::NoFileError, "%s", filename);
+  }
 }
 
 void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,

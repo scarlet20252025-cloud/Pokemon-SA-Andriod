@@ -25,6 +25,9 @@
 
 #include <SDL.h>
 #include <SDL_image.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <SDL_sound.h>
 #include <SDL_ttf.h>
 #include <alc.h>
@@ -346,7 +349,11 @@ int main(int argc, char *argv[])
 	 * WEBP loader every Bitmap.new on a .webp file fails (black screen). */
 	imgFlags |= IMG_INIT_WEBP;
 #endif
-	if (IMG_Init(imgFlags) != imgFlags) {
+	int imgRc = IMG_Init(imgFlags);
+#ifdef __ANDROID__
+	__android_log_print(ANDROID_LOG_ERROR, "MKXPDBG", "IMG_Init flags=%d rc=%d err=%s", imgFlags, imgRc, SDL_GetError());
+#endif
+	if (imgRc != imgFlags) {
 		showInitError(std::string("Error initializing SDL_image: ") + SDL_GetError());
 		SDL_Quit();
 #ifdef MKXPZ_STEAM
