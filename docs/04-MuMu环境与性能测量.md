@@ -78,3 +78,15 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - 修复：`new ZipInputStream(in, Charset.forName("GBK"))`（带 UTF-8 标志的条目仍按 UTF-8）+
   名字含 U+FFFD 立即抛错 + expectedFiles 计数断言。三重防线后部署不完整会在首启直接报错而非静默缺资源。
 - 教训：跨语言 zip 互操作，**文件名编码是第一公民**；Windows 解压目录"看起来对"不代表 zip 字节是 UTF-8。
+
+## 验收链第一轮（2026-12-01 17:3x，GBK 修复后）
+
+- plain（SAplay 引擎+明文）：部署 46,602 完整、pathCache 46,605、进标题；**热启动 wall 4.2s**
+  （pathCache 载入 +1.2s、Ruby +2.5s）。对照：FUSE direct 热启动缓存载入 3.7s（同量级，ext4 略优且无 FUSE 系统开销）。
+- plain-b（**自编 -O2 引擎 drop-in** + 明文）：部署完整、SDL_main/RGSS1/Ruby 全跑通进标题 →
+  **B 线两 so 替换成立**（冷启动 MainActivity→Ruby ≈13s，与 SAplay 引擎同量级）。
+- 坑 4：**MuMu 虚拟机在连续第三轮 2.4GB 装机期间崩溃**（adb 端口拒连、VM headless 进程消失）。
+  主机可用内存当时被 apktool 4G heap + jar 重写 + VM 挤到 ~4GB 以下。对策：构建与装机尽量串行、
+  崩溃后用 `MuMuManager.exe control -v 1 launch` 重启（数据在 VM 镜像里不丢，但 app 私有目录随卸载清）。
+- 坑 5：PS 5.1 读无 BOM 的 .ps1 按 ANSI → 脚本里的中文正则静默失效（measure-boot 把"载入"判成 scan、
+  护栏漏中文报错）。**工具脚本一律 ASCII 源码**，中文匹配用运行时 `[char]` 码拼。
