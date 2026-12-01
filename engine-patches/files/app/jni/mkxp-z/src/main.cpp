@@ -344,11 +344,11 @@ int main(int argc, char *argv[])
 
 	// Initialize SDL_image
 	int imgFlags = IMG_INIT_PNG | IMG_INIT_JPG;
-#ifdef IMG_INIT_WEBP
 	/* slim packages ship lossless WebP assets; without initializing the
-	 * WEBP loader every Bitmap.new on a .webp file fails (black screen). */
-	imgFlags |= IMG_INIT_WEBP;
-#endif
+	 * WEBP loader every Bitmap.new on a .webp file fails (black screen).
+	 * NOTE: IMG_INIT_WEBP is an enum member, not a macro, so #ifdef would
+	 * always be false. 0x08 is the stable SDL_image value. */
+	imgFlags |= 0x00000008; /* IMG_INIT_WEBP */
 	int imgRc = IMG_Init(imgFlags);
 #ifdef __ANDROID__
 	__android_log_print(ANDROID_LOG_ERROR, "MKXPDBG", "IMG_Init flags=%d rc=%d err=%s", imgFlags, imgRc, SDL_GetError());
