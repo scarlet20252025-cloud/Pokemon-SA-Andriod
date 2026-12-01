@@ -31,3 +31,4 @@ local.properties
 _probe/
 tmp/
 *.log
+tools/baksmali.jar
