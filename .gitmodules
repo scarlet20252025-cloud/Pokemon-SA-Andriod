@@ -1,0 +1,3 @@
+[submodule "engine/mkxp-z-android-reworked"]
+	path = engine/mkxp-z-android-reworked
+	url = https://github.com/BookerRues9/mkxp-z-android-reworked

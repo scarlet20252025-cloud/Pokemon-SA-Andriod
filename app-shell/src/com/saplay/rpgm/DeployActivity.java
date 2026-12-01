@@ -27,6 +27,8 @@ public class DeployActivity extends Activity {
     private static final String MARKER = ".pksa_deploy_version";
     private ProgressDialog dialog;
     private volatile int deployedFiles = 0;
+    // set by build-standalone.ps1 from the zip central directory; -1 = unchecked
+    private static int expectedFiles = 46602;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,10 +92,12 @@ public class DeployActivity extends Activity {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
                 String name = e.getName();
-                if (name.contains("..")) {
+                File out = new File(target, name);
+                // zip-slip guard: canonical containment, NOT a naive ".." substring
+                // check (legit names like "Silph Co..ogg" contain "..").
+                if (!out.getCanonicalPath().startsWith(target.getCanonicalPath() + File.separator)) {
                     continue;
                 }
-                File out = new File(target, name);
                 if (e.isDirectory()) {
                     if (!out.exists() && !out.mkdirs()) {
                         throw new IllegalStateException("mkdir failed: " + out);
@@ -133,6 +137,10 @@ public class DeployActivity extends Activity {
         File check = new File(target, "Data/Scripts.rxdata");
         if (!check.exists()) {
             throw new IllegalStateException("zip 内缺少 Data/Scripts.rxdata");
+        }
+        Log.i(TAG, "extracted " + deployedFiles + " files into " + target);
+        if (expectedFiles >= 0 && deployedFiles != expectedFiles) {
+            throw new IllegalStateException("部署不完整: " + deployedFiles + "/" + expectedFiles);
         }
     }
 

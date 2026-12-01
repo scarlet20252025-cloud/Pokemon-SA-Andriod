@@ -51,3 +51,19 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - MediaProvider 持续高 CPU（索引外置目录）+ 每次写日志报 quota xattr 错误 → 外置 FUSE 的额外系统开销证据；
   私有 ext4（M4）应消除这两项。
 - 推送实测：adb push 目录 46,602 文件 5.3 MB/s / 457s；单 zip 12.1 MB/s / 200s。
+
+## M4 deploy 变体实测（2026-12-01 16:53–16:55，私有 ext4）
+
+- 时间线：进程起 16:53:04.7 → DeployActivity 显示 +2.6s → assets zip 解压 46,602 文件 ≈87s（一次性）→
+  MainActivity 16:54:34 → SDL main 16:54:35.9 → **pathCache 冷扫描写 46,196 条 16:54:44.9 ≈8s** →
+  Ruby 脚本跑起 16:54:49.8。
+- 对比：**FUSE 冷扫描 ≈155s → ext4 冷扫描 ≈8s（≈19×）**；部署后冷启动（不含一次性解压）≈16s，
+  基线外置 FUSE 冷启动 ≈180s。二启 marker 命中直进 MainActivity，热启动待测。
+- 坑 1：首版 DeployActivity 的 zip-slip 防护用 `name.contains("..")`，误杀 404 个合法文件名
+  （`Silph Co..ogg`、`intro-sad..ogg` 等）→ 改 canonical path 包含校验 + expectedFiles 计数断言
+  （构建脚本从 zip 中央目录注入期望值，部署不完整直接报错）。
+- 坑 2：PS 5.1 `Get-Content -Raw` 按 GBK 读无 BOM 的 UTF-8 java 源 → 回写后中文全毁、javac 报
+  「未结束的字符文字」。脚本内读 UTF-8 源一律 `[System.IO.File]::ReadAllText`。
+- MuMu 的 adb 可 `adb root`（userdebug），能直接查 `/data/data/<pkg>/files` 核对部署完整性；
+  但 adb shell 输出是 UTF-8，PS 控制台按 GBK 解码会乱码——取清单用 exec-out 或先改 OutputEncoding。
+- MIDI 仍缺（libfluidsynth.so.3），B 线处理。

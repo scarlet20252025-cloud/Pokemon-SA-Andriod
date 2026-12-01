@@ -67,6 +67,16 @@ if (-not $FromUnsigned) {
             "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java",
             "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java"
         )
+        # inject expected file count so a partial deploy fails loudly
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $za = [System.IO.Compression.ZipFile]::OpenRead($GameZip)
+        $nfiles = @($za.Entries | Where-Object { -not $_.FullName.EndsWith('/') }).Count
+        $za.Dispose()
+        $dj = "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java"
+        $jc = [System.IO.File]::ReadAllText($dj)
+        $jc = $jc -replace 'private static int expectedFiles = -?\d+;', "private static int expectedFiles = $nfiles;"
+        [System.IO.File]::WriteAllText($dj, $jc)
+        Write-Output "  expectedFiles = $nfiles"
         & javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ajar -d $cls $srcs 2>&1 | ForEach-Object { "$_" }
         if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
         $classFiles = Get-ChildItem $cls -Recurse -Filter *.class | ForEach-Object { $_.FullName }
