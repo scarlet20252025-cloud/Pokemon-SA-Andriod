@@ -23,6 +23,7 @@ CI（`.github/workflows/engine.yml`）在 `get_deps.sh` 之后、`make_xxd.sh`/n
 | 覆盖文件 | 作用 |
 |---|---|
 | `files/app/jni/mkxp-z/binding/android-binding.cpp` | 唯一 JNI 导出 `Java_com_hatkid_mkxpz_MainActivity_nativeRequestQuit` → `Java_com_saplay_rpgm_MainActivity_nativeRequestQuit`（SAplay 壳包名 `com.saplay.rpgm`）。其余逐字节同上游 |
+| `files/app/jni/mkxp-z/src/filesystem/filesystem.{cpp,h}`、`src/config.{cpp,h}`、`src/sharedstate.cpp` | **磁盘持久化 pathCache**（clean-room，非 SAplay 私有格式）：首启全量扫描后把 lower→mixed 映射写到游戏目录**父目录**的 `.mkxp_pathcache.bin`（magic+version+stamp+length-prefixed 条目），热启动校验 stamp（挂载序 + 目录树 mtime 摘要 + 文件数 + 归档 mtime/size，只 stat 目录、readdir 计数）命中即跳过 4.6 万文件全量 stat。配置项 `pathCacheDisk`（默认 true，mkxp.json 可关，与 `pathCache` 独立）；父目录不可写/损坏/stale 自动回退全量重建；`allowSymlinks` 时禁用磁盘缓存。logcat tag `mkxp`：`pathCache: loaded N entries from disk` / `pathCache: disk cache stale or missing, rescanning` |
 | `files-o3lto/app/jni/Application.mk` | 仅 `--opt=o3lto` 应用：`-O2`→`-O3`，`APP_CFLAGS`/`APP_LDFLAGS` 加 `-flto=thin`；其余（release/c++_static/16KB 对齐）保持上游 |
 
 ## 为什么契约补丁只有这一处

@@ -1,0 +1,1036 @@
+/*
+** filesystem.cpp
+**
+** This file is part of mkxp.
+**
+** Copyright (C) 2013 Jonas Kulla <Nyocurio@gmail.com>
+**
+** mkxp is free software: you can redistribute it and/or modify
+** it under the terms of the GNU General Public License as published by
+** the Free Software Foundation, either version 2 of the License, or
+** (at your option) any later version.
+**
+** mkxp is distributed in the hope that it will be useful,
+** but WITHOUT ANY WARRANTY; without even the implied warranty of
+** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+** GNU General Public License for more details.
+**
+** You should have received a copy of the GNU General Public License
+** along with mkxp.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "filesystem.h"
+
+#include "util/boost-hash.h"
+#include "util/debugwriter.h"
+#include "util/exception.h"
+#include "util/util.h"
+#include "display/font.h"
+#include "crypto/rgssad.h"
+
+#include "eventthread.h"
+#include "sharedstate.h"
+
+#include <physfs.h>
+
+#include <algorithm>
+#include <dirent.h>
+#include <stack>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+#ifdef __APPLE__
+#include <iconv.h>
+#endif
+
+#ifdef __WIN32__
+#include <direct.h>
+#endif
+
+#ifdef __ANDROID__
+#include <SDL.h>
+#include <jni.h>
+
+// https://stackoverflow.com/a/46871051/13295652
+static jobject getJNIGlobalContext(JNIEnv *env)
+{
+	jclass clsActivityThread = env->FindClass("android/app/ActivityThread");
+	jmethodID midCurrentActivityThread = env->GetStaticMethodID(clsActivityThread, "currentActivityThread", "()Landroid/app/ActivityThread;");
+	jobject activityThread = env->CallStaticObjectMethod(clsActivityThread, midCurrentActivityThread);
+
+	jmethodID getApplication = env->GetMethodID(clsActivityThread, "getApplication", "()Landroid/app/Application;");
+	jobject context = env->CallObjectMethod(activityThread, getApplication);
+
+	env->DeleteLocalRef(clsActivityThread);
+	env->DeleteLocalRef(activityThread);
+
+	return context;
+}
+#endif
+
+struct SDLRWIoContext
+{
+	SDL_RWops *ops;
+	std::string filename;
+
+	SDLRWIoContext(const char *filename)
+		: ops(SDL_RWFromFile(filename, "r")), filename(filename)
+	{
+		if (!ops)
+			throw Exception(Exception::SDLError, "Failed to open file: %s", SDL_GetError());
+	}
+
+	~SDLRWIoContext()
+	{
+		SDL_RWclose(ops);
+	}
+};
+
+static PHYSFS_Io *createSDLRWIo(const char *filename);
+
+static SDL_RWops *getSDLRWops(PHYSFS_Io *io) {
+  return static_cast<SDLRWIoContext *>(io->opaque)->ops;
+}
+
+static PHYSFS_sint64 SDLRWIoRead(struct PHYSFS_Io *io, void *buf,
+                                 PHYSFS_uint64 len) {
+  return SDL_RWread(getSDLRWops(io), buf, 1, len);
+}
+
+static int SDLRWIoSeek(struct PHYSFS_Io *io, PHYSFS_uint64 offset) {
+  return (SDL_RWseek(getSDLRWops(io), offset, RW_SEEK_SET) != -1);
+}
+
+static PHYSFS_sint64 SDLRWIoTell(struct PHYSFS_Io *io) {
+  return SDL_RWseek(getSDLRWops(io), 0, RW_SEEK_CUR);
+}
+
+static PHYSFS_sint64 SDLRWIoLength(struct PHYSFS_Io *io) {
+  return SDL_RWsize(getSDLRWops(io));
+}
+
+static struct PHYSFS_Io *SDLRWIoDuplicate(struct PHYSFS_Io *io) {
+  SDLRWIoContext *ctx = static_cast<SDLRWIoContext *>(io->opaque);
+  int64_t offset = io->tell(io);
+  PHYSFS_Io *dup = createSDLRWIo(ctx->filename.c_str());
+
+  if (dup)
+    SDLRWIoSeek(dup, offset);
+
+  return dup;
+}
+
+static void SDLRWIoDestroy(struct PHYSFS_Io *io) {
+  delete static_cast<SDLRWIoContext *>(io->opaque);
+  delete io;
+}
+
+static PHYSFS_Io SDLRWIoTemplate = {0,
+                                    0, /* version, opaque */
+                                    SDLRWIoRead,
+                                    0, /* write */
+                                    SDLRWIoSeek,
+                                    SDLRWIoTell,
+                                    SDLRWIoLength,
+                                    SDLRWIoDuplicate,
+                                    0, /* flush */
+                                    SDLRWIoDestroy};
+
+static PHYSFS_Io *createSDLRWIo(const char *filename) {
+  SDLRWIoContext *ctx;
+
+  try {
+    ctx = new SDLRWIoContext(filename);
+  } catch (const Exception &e) {
+    Debug() << "Failed mounting" << filename;
+    return 0;
+  }
+
+  PHYSFS_Io *io = new PHYSFS_Io;
+  *io = SDLRWIoTemplate;
+  io->opaque = ctx;
+
+  return io;
+}
+
+static inline PHYSFS_File *sdlPHYS(SDL_RWops *ops) {
+  return static_cast<PHYSFS_File *>(ops->hidden.unknown.data1);
+}
+
+static Sint64 SDL_RWopsSize(SDL_RWops *ops) {
+  PHYSFS_File *f = sdlPHYS(ops);
+
+  if (!f)
+    return -1;
+
+  return PHYSFS_fileLength(f);
+}
+
+static Sint64 SDL_RWopsSeek(SDL_RWops *ops, int64_t offset, int whence) {
+  PHYSFS_File *f = sdlPHYS(ops);
+
+  if (!f)
+    return -1;
+
+  int64_t base;
+
+  switch (whence) {
+  default:
+  case RW_SEEK_SET:
+    base = 0;
+    break;
+  case RW_SEEK_CUR:
+    base = PHYSFS_tell(f);
+    break;
+  case RW_SEEK_END:
+    base = PHYSFS_fileLength(f);
+    break;
+  }
+
+  int result = PHYSFS_seek(f, base + offset);
+
+  return (result != 0) ? PHYSFS_tell(f) : -1;
+}
+
+static size_t SDL_RWopsRead(SDL_RWops *ops, void *buffer, size_t size,
+                            size_t maxnum) {
+  PHYSFS_File *f = sdlPHYS(ops);
+
+  if (!f)
+    return 0;
+
+  PHYSFS_sint64 result = PHYSFS_readBytes(f, buffer, size * maxnum);
+
+  return (result != -1) ? (result / size) : 0;
+}
+
+static size_t SDL_RWopsWrite(SDL_RWops *ops, const void *buffer, size_t size,
+                             size_t num) {
+  PHYSFS_File *f = sdlPHYS(ops);
+
+  if (!f)
+    return 0;
+
+  PHYSFS_sint64 result = PHYSFS_writeBytes(f, buffer, size * num);
+
+  return (result != -1) ? (result / size) : 0;
+}
+
+static int SDL_RWopsClose(SDL_RWops *ops) {
+  PHYSFS_File *f = sdlPHYS(ops);
+
+  if (!f)
+    return -1;
+
+  int result = PHYSFS_close(f);
+  ops->hidden.unknown.data1 = 0;
+
+  return (result != 0) ? 0 : -1;
+}
+
+static int SDL_RWopsCloseFree(SDL_RWops *ops) {
+  int result = SDL_RWopsClose(ops);
+
+  SDL_FreeRW(ops);
+
+  return result;
+}
+
+/* Copies the first srcN characters from src into dst,
+ * or the full string if srcN == -1. Never writes more
+ * than dstMax, and guarantees dst to be null terminated.
+ * Returns copied bytes (minus terminating null) */
+static size_t strcpySafe(char *dst, const char *src, size_t dstMax, int srcN) {
+  if (srcN < 0)
+    srcN = strlen(src);
+
+  size_t cpyMax = std::min<size_t>(dstMax - 1, srcN);
+
+  memcpy(dst, src, cpyMax);
+  dst[cpyMax] = '\0';
+
+  return cpyMax;
+}
+
+/* Attempt to locate an extension string in a filename.
+ * Either a pointer into the input string pointing at the
+ * extension, or null is returned */
+static const char *findExt(const char *filename) {
+  size_t len;
+
+  for (len = strlen(filename); len > 0; --len) {
+    if (filename[len] == '/')
+      return 0;
+
+    if (filename[len] == '.')
+      return &filename[len + 1];
+  }
+
+  return 0;
+}
+
+static void initReadOps(PHYSFS_File *handle, SDL_RWops &ops, bool freeOnClose) {
+  ops.size = SDL_RWopsSize;
+  ops.seek = SDL_RWopsSeek;
+  ops.read = SDL_RWopsRead;
+  ops.write = SDL_RWopsWrite;
+
+  if (freeOnClose)
+    ops.close = SDL_RWopsCloseFree;
+  else
+    ops.close = SDL_RWopsClose;
+
+  ops.type = SDL_RWOPS_PHYSFS;
+  ops.hidden.unknown.data1 = handle;
+}
+
+static void strTolower(std::string &str) {
+  for (size_t i = 0; i < str.size(); ++i)
+    str[i] = tolower(str[i]);
+}
+
+const Uint32 SDL_RWOPS_PHYSFS = SDL_RWOPS_UNKNOWN + 10;
+
+struct FileSystemPrivate {
+  /* Maps: lower case full filepath,
+   * To:   mixed case full filepath */
+  BoostHash<std::string, std::string> pathCache;
+  /* Maps: lower case directory path,
+   * To:   list of lower case filenames */
+  BoostHash<std::string, std::vector<std::string>> fileLists;
+
+  /* This is for compatibility with games that take Windows'
+   * case insensitivity for granted */
+  bool havePathCache;
+
+  /* Disk persistence state for the path cache (SA drop-in overlay) */
+  bool diskCacheEnabled;
+  bool symlinksAllowed;
+  std::string diskCachePath;
+};
+
+static void throwPhysfsError(const char *desc) {
+  PHYSFS_ErrorCode ec = PHYSFS_getLastErrorCode();
+  const char *englishStr = PHYSFS_getErrorByCode(ec);
+
+  throw Exception(Exception::PHYSFSError, "%s: %s", desc, englishStr);
+}
+
+FileSystem::FileSystem(const char *argv0, bool allowSymlinks)
+{
+#ifdef __ANDROID__
+	// Get JNI environment and context
+	JNIEnv *jenv = (JNIEnv *)SDL_AndroidGetJNIEnv();
+	jobject jctx = getJNIGlobalContext(jenv);
+
+	// PHYSFS_AndroidInit struct
+	PHYSFS_AndroidInit ainit;
+	ainit.jnienv = jenv;
+	ainit.context = jctx;
+
+	if (PHYSFS_init((char *)&ainit) == 0)
+		throwPhysfsError("Error initializing PhysFS");
+#else
+	if (PHYSFS_init(argv0) == 0)
+		throwPhysfsError("Error initializing PhysFS");
+#endif
+
+	// One error (=return 0) turns the whole product to 0
+	int er = 1;
+
+	er *= PHYSFS_registerArchiver(&RGSS1_Archiver);
+	er *= PHYSFS_registerArchiver(&RGSS2_Archiver);
+	er *= PHYSFS_registerArchiver(&RGSS3_Archiver);
+
+	if (er == 0)
+		throwPhysfsError("Error registering PhysFS RGSS archiver");
+
+	p = new FileSystemPrivate;
+	p->havePathCache = false;
+	p->diskCacheEnabled = false;
+	p->symlinksAllowed = allowSymlinks;
+
+	if (allowSymlinks)
+		PHYSFS_permitSymbolicLinks(1);
+}
+
+FileSystem::~FileSystem()
+{
+	delete p;
+
+	if (PHYSFS_deinit() == 0)
+		Debug() << "PhyFS failed to deinit.";
+}
+
+void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) {
+  /* Try the normal mount first */
+    int state = PHYSFS_mount(path, mountpoint, 1);
+  if (!state) {
+    /* If it didn't work, try mounting via a wrapped
+     * SDL_RWops */
+    PHYSFS_Io *io = createSDLRWIo(path);
+
+    if (io)
+      state = PHYSFS_mountIo(io, path, 0, 1);
+  }
+    if (!state) {
+        PHYSFS_ErrorCode err = PHYSFS_getLastErrorCode();
+        throw Exception(Exception::PHYSFSError, "Failed to mount %s (%s)", path, PHYSFS_getErrorByCode(err));
+    }
+    
+    if (reload) reloadPathCache();
+}
+
+void FileSystem::removePath(const char *path, bool reload) {
+    
+    if (!PHYSFS_unmount(path)) {
+        PHYSFS_ErrorCode err = PHYSFS_getLastErrorCode();
+        throw Exception(Exception::PHYSFSError, "Failed to unmount %s (%s)", path, PHYSFS_getErrorByCode(err));
+    }
+    
+    if (reload) reloadPathCache();
+}
+
+struct CacheEnumData {
+  FileSystemPrivate *p;
+  std::stack<std::vector<std::string> *> fileLists;
+
+#ifdef __APPLE__
+  iconv_t nfd2nfc;
+  char buf[512];
+#endif
+
+  CacheEnumData(FileSystemPrivate *p) : p(p) {
+#ifdef __APPLE__
+    nfd2nfc = iconv_open("utf-8", "utf-8-mac");
+#endif
+  }
+
+  ~CacheEnumData() {
+#ifdef __APPLE__
+    iconv_close(nfd2nfc);
+#endif
+  }
+
+  /* Converts in-place */
+  void toNFC(char *inout) {
+#ifdef __APPLE__
+    size_t srcSize = strlen(inout);
+    size_t bufSize = sizeof(buf);
+    char *bufPtr = buf;
+    char *inoutPtr = inout;
+
+    /* Reserve room for null terminator */
+    --bufSize;
+
+    iconv(nfd2nfc, &inoutPtr, &srcSize, &bufPtr, &bufSize);
+    /* Null-terminate */
+    *bufPtr = 0;
+    strcpy(inout, buf);
+#else
+    (void)inout;
+#endif
+  }
+};
+
+static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
+                                                  const char *fname) {
+  CacheEnumData &data = *static_cast<CacheEnumData *>(d);
+  char fullPath[512];
+
+  if (!*origdir)
+    snprintf(fullPath, sizeof(fullPath), "%s", fname);
+  else
+    snprintf(fullPath, sizeof(fullPath), "%s/%s", origdir, fname);
+
+  /* Deal with OSX' weird UTF-8 standards */
+  data.toNFC(fullPath);
+
+  std::string mixedCase(fullPath);
+  std::string lowerCase = mixedCase;
+  strTolower(lowerCase);
+
+  PHYSFS_Stat stat;
+  PHYSFS_stat(fullPath, &stat);
+
+  if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
+    /* Create a new list for this directory */
+    std::vector<std::string> &list = data.p->fileLists[lowerCase];
+
+    /* Iterate over its contents */
+    data.fileLists.push(&list);
+    PHYSFS_enumerate(fullPath, cacheEnumCB, d);
+    data.fileLists.pop();
+  } else {
+    /* Get the file list for the directory we're currently
+     * traversing and append this filename to it */
+    std::vector<std::string> &list = *data.fileLists.top();
+
+    std::string lowerFilename(fname);
+    strTolower(lowerFilename);
+    list.push_back(lowerFilename);
+
+    /* Add the lower -> mixed mapping of the file's full path */
+    data.p->pathCache.insert(lowerCase, mixedCase);
+  }
+
+  return PHYSFS_ENUM_OK;
+}
+
+/* ---- Disk-persistent path cache (SA drop-in overlay, clean-room) ----
+ *
+ * Upstream rebuilds the case-fold cache with a full PHYSFS_enumerate on
+ * every launch (~46k stat calls, seconds on ext4). This overlay persists
+ * the lower->mixed map in the game dir's PARENT (writable on Android,
+ * and outside the tree the engine scans), and reloads it whenever a
+ * cheap freshness stamp still matches.
+ *
+ * Stamp = FNV-1a over: the mount search path (order included), every
+ * directory's (path, mtime) inside each directory mount, mtime+size of
+ * every archive mount, and the total regular-file count. Directory
+ * mtimes change on add/remove/rename -- exactly what a path cache cares
+ * about; file CONTENT edits do not invalidate it. Only directories are
+ * stat'ed; files are counted via readdir d_type, so validating the
+ * stamp costs a small fraction of a full scan.
+ *
+ * File layout (little-endian, same-device only):
+ *   char[8] magic "MKXPPC01", u32 version, u64 stamp, u32 entryCount,
+ *   then per entry: u16 lowerLen, lower bytes, u16 mixedLen, mixed bytes.
+ * Any mismatch or read error falls back to a full rescan; an unwritable
+ * cache location silently degrades to memory-only mode.
+ */
+
+static const char PATH_CACHE_MAGIC[8] = { 'M', 'K', 'X', 'P', 'P', 'C', '0', '1' };
+static const uint32_t PATH_CACHE_VERSION = 1;
+static const char *PATH_CACHE_FILENAME = ".mkxp_pathcache.bin";
+static const uint32_t PATH_CACHE_MAX_ENTRIES = 2000000;
+static const size_t PATH_CACHE_MAX_PATH = 512; /* matches fullPath[512] above */
+
+static uint64_t pathCacheFnv1a(uint64_t h, const void *data, size_t len) {
+  const unsigned char *bytes = static_cast<const unsigned char *>(data);
+  for (size_t i = 0; i < len; ++i) {
+    h ^= bytes[i];
+    h *= 0x100000001b3ULL;
+  }
+  return h;
+}
+
+/* Walk one directory mount: record (relpath, mtime) of every directory
+ * (including the mount root) and count regular files. Symlinks are
+ * skipped; the disk cache is disabled entirely when allowSymlinks is on. */
+static bool pathCacheWalkDir(const std::string &absDir, const std::string &rel,
+                             std::vector<std::pair<std::string, int64_t> > &dirs,
+                             uint64_t &fileCount, int depth) {
+  if (depth > 64)
+    return false;
+
+  struct stat st;
+  if (stat(absDir.c_str(), &st))
+    return false;
+  dirs.push_back(std::make_pair(rel, static_cast<int64_t>(st.st_mtime)));
+
+  DIR *d = opendir(absDir.c_str());
+  if (!d)
+    return false;
+
+  bool ok = true;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != 0) {
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+      continue;
+
+    std::string childAbs = absDir + "/" + ent->d_name;
+    std::string childRel = rel + "/" + ent->d_name;
+
+    int type = DT_UNKNOWN;
+#ifdef _DIRENT_HAVE_D_TYPE
+    type = ent->d_type;
+#endif
+
+    if (type == DT_UNKNOWN) {
+      struct stat cst;
+      if (lstat(childAbs.c_str(), &cst)) {
+        ok = false;
+        break;
+      }
+      if (S_ISDIR(cst.st_mode))
+        type = DT_DIR;
+      else if (S_ISREG(cst.st_mode))
+        type = DT_REG;
+      else
+        continue; /* symlink / special file: not enumerated by PhysFS either */
+    }
+
+    if (type == DT_DIR) {
+      if (!pathCacheWalkDir(childAbs, childRel, dirs, fileCount, depth + 1)) {
+        ok = false;
+        break;
+      }
+    } else if (type == DT_REG) {
+      ++fileCount;
+    }
+  }
+
+  closedir(d);
+  return ok;
+}
+
+static bool pathCacheComputeStamp(uint64_t &stampOut) {
+  char **search = PHYSFS_getSearchPath();
+  if (!search)
+    return false;
+
+  uint64_t hash = 0xcbf29ce484222325ULL;
+  uint64_t fileCount = 0;
+  std::vector<std::pair<std::string, int64_t> > dirs;
+  bool ok = true;
+
+  for (char **it = search; *it; ++it) {
+    /* Mount identity and order matter: later mounts shadow earlier ones */
+    hash = pathCacheFnv1a(hash, *it, strlen(*it));
+
+    struct stat st;
+    if (stat(*it, &st)) {
+      ok = false;
+      break;
+    }
+
+    if (S_ISDIR(st.st_mode)) {
+      if (!pathCacheWalkDir(*it, *it, dirs, fileCount, 0)) {
+        ok = false;
+        break;
+      }
+    } else {
+      /* Archive mount: mtime/size covers any internal change */
+      hash = pathCacheFnv1a(hash, &st.st_mtime, sizeof(st.st_mtime));
+      hash = pathCacheFnv1a(hash, &st.st_size, sizeof(st.st_size));
+    }
+  }
+
+  PHYSFS_freeList(search);
+  if (!ok)
+    return false;
+
+  /* readdir order is not stable; sort directory records before hashing */
+  std::sort(dirs.begin(), dirs.end());
+  for (size_t i = 0; i < dirs.size(); ++i) {
+    hash = pathCacheFnv1a(hash, dirs[i].first.data(), dirs[i].first.size());
+    hash = pathCacheFnv1a(hash, &dirs[i].second, sizeof(dirs[i].second));
+  }
+  hash = pathCacheFnv1a(hash, &fileCount, sizeof(fileCount));
+
+  stampOut = hash;
+  return true;
+}
+
+/* Cache lives in the PARENT of the game dir (cwd): writable on Android
+ * (.../files) and never part of the scanned game tree itself. */
+static std::string pathCacheDiskPath() {
+  std::string cwd = mkxp_fs::getCurrentDirectory();
+  size_t slash = cwd.find_last_of("/\\");
+  if (slash == std::string::npos || slash == 0)
+    return std::string();
+  return cwd.substr(0, slash) + "/" + PATH_CACHE_FILENAME;
+}
+
+static bool pathCacheLoadDisk(const std::string &path, uint64_t stamp,
+                              FileSystemPrivate *p) {
+  FILE *f = fopen(path.c_str(), "rb");
+  if (!f)
+    return false;
+
+  bool ok = false;
+  uint32_t count = 0;
+  do {
+    char magic[8];
+    uint32_t version;
+    uint64_t fileStamp;
+    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, PATH_CACHE_MAGIC, 8))
+      break;
+    if (fread(&version, sizeof(version), 1, f) != 1 || version != PATH_CACHE_VERSION)
+      break;
+    if (fread(&fileStamp, sizeof(fileStamp), 1, f) != 1 || fileStamp != stamp)
+      break;
+    if (fread(&count, sizeof(count), 1, f) != 1 || count > PATH_CACHE_MAX_ENTRIES)
+      break;
+
+    bool entriesOk = true;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint16_t lowerLen, mixedLen;
+      if (fread(&lowerLen, sizeof(lowerLen), 1, f) != 1 || lowerLen > PATH_CACHE_MAX_PATH) {
+        entriesOk = false;
+        break;
+      }
+      std::string lower(lowerLen, '\0');
+      if (lowerLen && fread(&lower[0], 1, lowerLen, f) != lowerLen) {
+        entriesOk = false;
+        break;
+      }
+      if (fread(&mixedLen, sizeof(mixedLen), 1, f) != 1 || mixedLen > PATH_CACHE_MAX_PATH) {
+        entriesOk = false;
+        break;
+      }
+      std::string mixed(mixedLen, '\0');
+      if (mixedLen && fread(&mixed[0], 1, mixedLen, f) != mixedLen) {
+        entriesOk = false;
+        break;
+      }
+      p->pathCache.insert(lower, mixed);
+    }
+    if (!entriesOk)
+      break;
+    ok = true;
+  } while (false);
+
+  fclose(f);
+
+  if (!ok) {
+    p->pathCache.clear();
+    return false;
+  }
+
+  Debug() << "pathCache: loaded" << count << "entries from disk";
+  return true;
+}
+
+/* Rebuild the per-directory lower-case file lists from the loaded map.
+ * BoostHash is a std::map, so iteration (and thus each list) is sorted
+ * deterministically. Empty directories get an empty list on demand in
+ * openRead(), same as after a fresh scan. */
+static void pathCacheRebuildFileLists(FileSystemPrivate *p) {
+  p->fileLists.clear();
+  p->fileLists[""];
+  for (BoostHash<std::string, std::string>::const_iterator it = p->pathCache.cbegin();
+       it != p->pathCache.cend(); ++it) {
+    const std::string &lower = it->first;
+    size_t slash = lower.find_last_of('/');
+    if (slash == std::string::npos)
+      p->fileLists[""].push_back(lower);
+    else
+      p->fileLists[lower.substr(0, slash)].push_back(lower.substr(slash + 1));
+  }
+}
+
+static void pathCacheSaveDisk(const std::string &path, uint64_t stamp,
+                              FileSystemPrivate *p) {
+  std::string tmpPath = path + ".tmp";
+  FILE *f = fopen(tmpPath.c_str(), "wb");
+  if (!f) {
+    Debug() << "pathCache: disk cache unwritable, staying memory-only";
+    return;
+  }
+
+  uint32_t count = 0;
+  for (BoostHash<std::string, std::string>::const_iterator it = p->pathCache.cbegin();
+       it != p->pathCache.cend(); ++it)
+    ++count;
+
+  bool ok = true;
+  ok = ok && fwrite(PATH_CACHE_MAGIC, 1, 8, f) == 8;
+  ok = ok && fwrite(&PATH_CACHE_VERSION, sizeof(PATH_CACHE_VERSION), 1, f) == 1;
+  ok = ok && fwrite(&stamp, sizeof(stamp), 1, f) == 1;
+  ok = ok && fwrite(&count, sizeof(count), 1, f) == 1;
+
+  for (BoostHash<std::string, std::string>::const_iterator it = p->pathCache.cbegin();
+       ok && it != p->pathCache.cend(); ++it) {
+    uint16_t lowerLen = static_cast<uint16_t>(it->first.size());
+    uint16_t mixedLen = static_cast<uint16_t>(it->second.size());
+    ok = ok && lowerLen <= PATH_CACHE_MAX_PATH && mixedLen <= PATH_CACHE_MAX_PATH;
+    ok = ok && fwrite(&lowerLen, sizeof(lowerLen), 1, f) == 1;
+    ok = ok && fwrite(it->first.data(), 1, lowerLen, f) == lowerLen;
+    ok = ok && fwrite(&mixedLen, sizeof(mixedLen), 1, f) == 1;
+    ok = ok && fwrite(it->second.data(), 1, mixedLen, f) == mixedLen;
+  }
+
+  ok = ok && !ferror(f);
+  fclose(f);
+
+  /* Atomic replace: a crash mid-write never corrupts the good cache */
+  if (ok && !rename(tmpPath.c_str(), path.c_str())) {
+    Debug() << "pathCache: wrote" << count << "entries to disk";
+  } else {
+    remove(tmpPath.c_str());
+    Debug() << "pathCache: disk write failed, staying memory-only";
+  }
+}
+
+void FileSystem::createPathCache(bool diskCache) {
+  /* A symlinked tree can change behind our back without touching any
+   * directory mtime we hash, so keep those memory-only. */
+  p->diskCacheEnabled = diskCache && !p->symlinksAllowed;
+  p->diskCachePath.clear();
+
+  uint64_t stamp = 0;
+  bool stampOk = false;
+
+  if (p->diskCacheEnabled) {
+    try {
+      std::string cachePath = pathCacheDiskPath();
+      stampOk = !cachePath.empty() && pathCacheComputeStamp(stamp);
+      if (stampOk) {
+        p->diskCachePath = cachePath;
+        if (pathCacheLoadDisk(cachePath, stamp, p)) {
+          pathCacheRebuildFileLists(p);
+          p->havePathCache = true;
+          return;
+        }
+        Debug() << "pathCache: disk cache stale or missing, rescanning";
+      }
+    } catch (...) {
+      /* No usable parent dir or stamp walk failed: memory-only */
+      p->diskCachePath.clear();
+      stampOk = false;
+    }
+  }
+
+  CacheEnumData data(p);
+  data.fileLists.push(&p->fileLists[""]);
+  PHYSFS_enumerate("", cacheEnumCB, &data);
+
+  p->havePathCache = true;
+
+  if (stampOk && !p->diskCachePath.empty())
+    pathCacheSaveDisk(p->diskCachePath, stamp, p);
+}
+
+void FileSystem::reloadPathCache() {
+    if (!p->havePathCache) return;
+    
+    p->fileLists.clear();
+    p->pathCache.clear();
+    createPathCache(p->diskCacheEnabled);
+}
+
+struct FontSetsCBData {
+  FileSystemPrivate *p;
+  SharedFontState *sfs;
+};
+
+static PHYSFS_EnumerateCallbackResult fontSetEnumCB(void *data, const char *dir,
+                                                    const char *fname) {
+  FontSetsCBData *d = static_cast<FontSetsCBData *>(data);
+
+  /* Only consider filenames with font extensions */
+  const char *ext = findExt(fname);
+
+  if (!ext)
+    return PHYSFS_ENUM_OK;
+
+  char lowExt[8];
+  size_t i;
+
+  for (i = 0; i < sizeof(lowExt) - 1 && ext[i]; ++i)
+    lowExt[i] = tolower(ext[i]);
+  lowExt[i] = '\0';
+
+  if (strcmp(lowExt, "ttf") && strcmp(lowExt, "otf"))
+    return PHYSFS_ENUM_OK;
+
+  char filename[512];
+  snprintf(filename, sizeof(filename), "%s/%s", dir, fname);
+
+  PHYSFS_File *handle = PHYSFS_openRead(filename);
+
+  if (!handle)
+    return PHYSFS_ENUM_ERROR;
+
+  SDL_RWops ops;
+  initReadOps(handle, ops, false);
+
+  d->sfs->initFontSetCB(ops, filename);
+
+  SDL_RWclose(&ops);
+
+  return PHYSFS_ENUM_OK;
+}
+
+/* Basically just a case-insensitive search
+ * for the folder "Fonts"... */
+static PHYSFS_EnumerateCallbackResult
+findFontsFolderCB(void *data, const char *, const char *fname) {
+  size_t i = 0;
+  char buffer[512];
+  const char *s = fname;
+
+  while (*s && i < sizeof(buffer))
+    buffer[i++] = tolower(*s++);
+
+  buffer[i] = '\0';
+
+  if (strcmp(buffer, "fonts") == 0)
+    PHYSFS_enumerate(fname, fontSetEnumCB, data);
+
+  return PHYSFS_ENUM_OK;
+}
+
+void FileSystem::initFontSets(SharedFontState &sfs) {
+  FontSetsCBData d = {p, &sfs};
+
+  PHYSFS_enumerate("", findFontsFolderCB, &d);
+}
+
+struct OpenReadEnumData {
+  FileSystem::OpenHandler &handler;
+  SDL_RWops ops;
+
+  /* The filename (without directory) we're looking for */
+  const char *filename;
+  size_t filenameN;
+
+  /* Optional hash to translate full filepaths
+   * (used with path cache) */
+  BoostHash<std::string, std::string> *pathTrans;
+
+  /* Number of files we've attempted to read and parse */
+  size_t matchCount;
+  bool stopSearching;
+
+  /* In case of a PhysFS error, save it here so it
+   * doesn't get changed before we get back into our code */
+  const char *physfsError;
+
+  OpenReadEnumData(FileSystem::OpenHandler &handler, const char *filename,
+                   size_t filenameN,
+                   BoostHash<std::string, std::string> *pathTrans)
+      : handler(handler), filename(filename), filenameN(filenameN),
+        pathTrans(pathTrans), matchCount(0), stopSearching(false),
+        physfsError(0) {}
+};
+
+static PHYSFS_EnumerateCallbackResult
+openReadEnumCB(void *d, const char *dirpath, const char *filename) {
+  OpenReadEnumData &data = *static_cast<OpenReadEnumData *>(d);
+  char buffer[512];
+  const char *fullPath;
+
+  if (data.stopSearching)
+    return PHYSFS_ENUM_STOP;
+
+  /* If there's not even a partial match, continue searching */
+  if (strncmp(filename, data.filename, data.filenameN) != 0)
+    return PHYSFS_ENUM_OK;
+
+  if (!*dirpath) {
+    fullPath = filename;
+  } else {
+    snprintf(buffer, sizeof(buffer), "%s/%s", dirpath, filename);
+    fullPath = buffer;
+  }
+
+  char last = filename[data.filenameN];
+  /* If fname matches up to a following '.' (meaning the rest is part
+   * of the extension), or up to a following '\0' (full match), we've
+   * found our file */
+  if (last != '.' && last != '\0')
+    return PHYSFS_ENUM_OK;
+
+  /* If the path cache is active, translate from lower case
+   * to mixed case path */
+  if (data.pathTrans)
+    fullPath = (*data.pathTrans)[fullPath].c_str();
+
+  PHYSFS_File *phys = PHYSFS_openRead(fullPath);
+
+  if (!phys) {
+    /* Failing to open this file here means there must
+     * be a deeper rooted problem somewhere within PhysFS.
+     * Just abort alltogether. */
+    data.stopSearching = true;
+    data.physfsError = PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode());
+
+    return PHYSFS_ENUM_ERROR;
+  }
+  initReadOps(phys, data.ops, false);
+
+  const char *ext = findExt(filename);
+
+  if (data.handler.tryRead(data.ops, ext))
+    data.stopSearching = true;
+
+  ++data.matchCount;
+  return PHYSFS_ENUM_OK;
+}
+
+void FileSystem::openRead(OpenHandler &handler, const char *filename) {
+  std::string filename_nm = normalize(filename, false, false);
+  char buffer[512];
+  size_t len = strcpySafe(buffer, filename_nm.c_str(), sizeof(buffer), -1);
+  char *delim;
+
+  if (p->havePathCache)
+    for (size_t i = 0; i < len; ++i)
+      buffer[i] = tolower(buffer[i]);
+
+  /* Find the deliminator separating directory and file name */
+  for (delim = buffer + len; delim > buffer; --delim)
+    if (*delim == '/')
+      break;
+
+  const bool root = (delim == buffer);
+
+  const char *file = buffer;
+  const char *dir = "";
+
+  if (!root) {
+    /* Cut the buffer in half so we can use it
+     * for both filename and directory path */
+    *delim = '\0';
+    file = delim + 1;
+    dir = buffer;
+  }
+  OpenReadEnumData data(handler, file, len + buffer - delim - !root,
+                        p->havePathCache ? &p->pathCache : 0);
+
+  if (p->havePathCache) {
+    /* Get the list of files contained in this directory
+     * and manually iterate over them */
+    const std::vector<std::string> &fileList = p->fileLists[dir];
+
+    for (size_t i = 0; i < fileList.size(); ++i)
+      openReadEnumCB(&data, dir, fileList[i].c_str());
+  } else {
+    PHYSFS_enumerate(dir, openReadEnumCB, &data);
+  }
+
+  if (data.physfsError)
+    throw Exception(Exception::PHYSFSError, "PhysFS: %s", data.physfsError);
+
+  if (data.matchCount == 0)
+    throw Exception(Exception::NoFileError, "%s", filename);
+}
+
+void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
+                             bool freeOnClose) {
+
+  PHYSFS_File *handle = PHYSFS_openRead(normalize(filename, 0, 0).c_str());
+
+  if (!handle)
+    throw Exception(Exception::NoFileError, "%s", filename);
+
+  initReadOps(handle, ops, freeOnClose);
+    return;
+}
+
+std::string FileSystem::normalize(const char *pathname, bool preferred,
+                            bool absolute) {
+    return filesystemImpl::normalizePath(pathname, preferred, absolute);
+}
+
+bool FileSystem::exists(const char *filename) {
+  return PHYSFS_exists(normalize(filename, false, false).c_str());
+}
+
+const char *FileSystem::desensitize(const char *filename) {
+  std::string fn_lower(filename);
+    
+  std::transform(fn_lower.begin(), fn_lower.end(), fn_lower.begin(), [](unsigned char c){
+      return std::tolower(c);
+  });
+  if (p->havePathCache && p->pathCache.contains(fn_lower))
+    return p->pathCache[fn_lower].c_str();
+  return filename;
+}
