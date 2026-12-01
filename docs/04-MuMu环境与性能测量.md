@@ -110,3 +110,24 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   `files/.mkxp_pathcache.bin`✔；但**每次热启动仍重扫**（`stale or missing`）→ wall 6.1–6.5s。
   根因：游戏每靴写 `截图/errorlog.txt`（及 Save/），stamp 在扫描后采样、游戏随后改目录 → 永久失效。
   修复规格已派子代理：stamp 排除 Save/截图/errorlog/*.log 子树与计数；复测预期 load 命中 + wall ≈4–5s。
+- **真机接入（2026-12-01 19:18，用户提供备用机）**：vivo V1824A（PD1824）/ Android 11 / SDK 30 /
+  arm64-v8a / 1080x2340 / RAM 11.7GB / /data 剩余 179G / USB serial `6e870b85`。
+  MuMu 因主机内存不足（用户游戏+浏览器占用）两次掉线后改用真机——**真机数字才是最终性能依据**
+  （MuMu 为 x86_64 翻译 arm64，绝对值无参考意义）。`test-on-mumu.ps1` 已加 `-Serial` 支持 USB 真机。
+  真机复测顺序：b3（自编引擎+stamp v2）→ plain（A 线对照），各首启+两次热启动。
+
+## 真机首轮暴露的重大误判与根因（2026-12-01 19:3x）
+
+- **B 线此前所有"进标题✔"均为误判**：复核 `work/shot-b2.png` 与真机 `shot-real-b3.png`，画面是
+  游戏错误弹窗 `TypeError: incompatible marshal file format ... 67.82 given`（67,82='C','R'=CRACKERS 魔数）。
+  验收护栏只查 logcat「Ruby 已启动 + 无 FATAL + 部署计数」，**没有目视截图**；Ruby 启动≠进标题。
+  教训：运行验收必须以截图目视/图像比对为准，logcat 只作辅助。
+- **根因**：ppguard 实际加密 **277 个条目**（Scripts/PluginScripts + 275 个 `Data/*.rxdata/.dat`：
+  地图/角色/道具等）。v1 `make_plain_zip.py` 只解密前 2 个；SAplay 引擎在 PHYSFS 读时按魔数逐文件解密，
+  故 A 线（含"明文"包）一直正常——**A 线"零运行时解密"此前也不成立**（仍解密 275 个数据文件）。
+  上游 mkxp-z 无 ppguard → B 线在 `StartGame load_data` 读 `Data/Actors.rxdata` 时拿到 CR 头直接 TypeError。
+- **修复**：`make_plain_zip.py` v2 对全部 CR 魔数条目离线解密（同密钥/算法，逐条校验 Marshal 4.8 头），
+  重建 plain 与 b4（inject 自编引擎）；真机双变体复测中。
+- **vivo logcat 受限**：shell 读不到 app 的 SDL/mkxp 日志（measure-boot 全 TIMEOUT 但游戏实际在跑）→
+  新增 `tools/measure-boot-real.ps1`：force-stop→am start→每 2s screencap 与已知标题参考图做
+  MAD 比对（`tools/imgdiff.py`，128x64 灰度），命中即记 wall-to-title。真机性能以该墙钟为准。
