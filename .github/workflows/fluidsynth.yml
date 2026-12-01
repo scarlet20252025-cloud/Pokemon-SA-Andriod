@@ -27,6 +27,7 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=on \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-soname,libfluidsynth.so.3" \
             -Denable-libsndfile=off \
             -Denable-oboe=off \
             -Denable-opensles=on \
@@ -55,14 +56,21 @@ jobs:
           mkdir -p out/lib/arm64-v8a
           SO=$(find build -name 'libfluidsynth.so*' -type f | head -1)
           echo "built: $SO"
-          cp "$SO" out/lib/arm64-v8a/libfluidsynth.so.3
-          echo '--- NEEDED ---'
-          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so.3 | grep NEEDED
-          if "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so.3 | grep -q 'libc++_shared'; then
+          # Android's installer only extracts lib/<abi>/* entries ending in ".so",
+          # so the FILE must be libfluidsynth.so; the SONAME is libfluidsynth.so.3
+          # (linker flag above) and DeployActivity System.loadLibrary("fluidsynth")
+          # preloads it, so the engine's dlopen("libfluidsynth.so.3") matches by SONAME.
+          cp "$SO" out/lib/arm64-v8a/libfluidsynth.so
+          echo '--- NEEDED/SONAME ---'
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so | grep -E 'NEEDED|SONAME'
+          if "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so | grep -q 'libc++_shared'; then
             echo 'FAIL: libc++_shared dependency present'; exit 1
+          fi
+          if ! "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d out/lib/arm64-v8a/libfluidsynth.so | grep -q 'SONAME.*libfluidsynth.so.3'; then
+            echo 'FAIL: soname not libfluidsynth.so.3'; exit 1
           fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: fluidsynth-arm64-v8a
-          path: out/lib/arm64-v8a/libfluidsynth.so.3
+          path: out/lib/arm64-v8a/libfluidsynth.so

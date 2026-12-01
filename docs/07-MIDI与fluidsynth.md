@@ -46,6 +46,17 @@ FluidSynth v2.6.3 release 有 `fluidsynth-v2.6.3-android24.zip`（含 arm64-v8a 
 curl.exe（schannel）下载 GitHub release 资产报 `curl: (35) SSL/TLS handshake failed`；
 `Invoke-WebRequest -UseBasicParsing` 同 URL 成功。git 仍需 `-c http.version=HTTP/1.1`。
 
+## 坑：Android 安装器只解压 `.so` 后缀（2026-12-01 17:3x 实测）
+
+`lib/arm64-v8a/libfluidsynth.so.3` 进 APK 后**不会被 PackageManager 解压**（NativeLibraryHelper
+只认 `.so` 结尾）→ 装机后 nativeLibraryDir 里没有它，dlopen 仍失败（logcat 照旧报 disabled）。
+解法（不改引擎二进制、不改引擎源码）：
+- 文件名叫 `libfluidsynth.so`（可被解压）；
+- CI 链接旗标 `-Wl,-soname,libfluidsynth.so.3` 把 **SONAME** 设成引擎 dlopen 的名字；
+- `DeployActivity` static 块 `System.loadLibrary("fluidsynth")` 预加载 →
+  linker 的 dlopen("libfluidsynth.so.3") 按 **已加载库的 SONAME** 命中 → 成功。
+门禁同时验 SONAME 与无 libc++_shared NEEDED。
+
 ## 验收标准
 
 MuMu 装机后 logcat **不再出现** `Failed to load libfluidsynth.so.3`；进游戏后 mid 曲目可闻

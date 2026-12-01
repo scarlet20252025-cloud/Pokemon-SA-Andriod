@@ -22,6 +22,15 @@ import java.util.zip.ZipInputStream;
  * Injected as smali_classes2 via javac -> d8 -> baksmali. Personal use only.
  */
 public class DeployActivity extends Activity {
+    static {
+        // Preload fluidsynth (file libfluidsynth.so, SONAME libfluidsynth.so.3) so the
+        // engine's dlopen("libfluidsynth.so.3") resolves by SONAME. Absent = MIDI off.
+        try {
+            System.loadLibrary("fluidsynth");
+        } catch (UnsatisfiedLinkError e) {
+            Log.w("PKSA-Deploy", "fluidsynth absent, MIDI disabled");
+        }
+    }
     private static final String TAG = "PKSA-Deploy";
     private static final String ASSET_ZIP = "game.zip";
     private static final String MARKER = ".pksa_deploy_version";
