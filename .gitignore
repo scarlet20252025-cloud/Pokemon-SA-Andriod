@@ -1,0 +1,33 @@
+# 游戏素材与版权物不入库
+vendor/apk/
+*.apk
+*.obb
+*.zip
+*.rxdata
+*.sf2
+Game.exe
+*.dll
+*.so
+
+# 引擎源码暂以独立克隆管理（后续转 submodule 再入库）
+engine/
+# 反编译工作区（含作者版权物，不入库）
+work/
+# 工具二进制（用脚本按需下载）
+tools/apktool.jar
+tools/jadx/
+tools/jadx.zip
+
+# 构建产物
+build/
+dist/
+.gradle/
+local.properties
+*.jks
+*.keystore
+!app/mkxpz-debug.jks
+
+# 临时探针
+_probe/
+tmp/
+*.log
