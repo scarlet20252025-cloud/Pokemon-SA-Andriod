@@ -228,3 +228,11 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - 修复 `be160d8`：覆盖层 eventthread.cpp 在 __ANDROID__ 下忽略 REQUEST_WINRESIZE/
   WINREPOSITION/WINCENTER（只清 rqWindowAdjust 标志，内部 scRes 路径不变）；桌面行为不变。
 - b8 局内 FPS 补测：走路 54.4 / idle 54.9（jank5/533ms、7/400ms），与 b6 同量级。
+
+## 左下修复真机验收✔（2026-12-01 23:57，b9 = be160d8）
+
+- `work/centered-b9.png`：首启（不切后台）标题**居中**，游戏区 ≈(490,85)..(1930,1080) 口径居中✔。
+- MKXPDBG 双证据：init 与 8ms 后两次 checkResize 均 liveWin=2267x1080 / scOffset=413x0，
+  **不再出现 1024x768 缩水**（对照 b8 日志第二条即缩到 1024x768）。
+- 结论：`be160d8`（Android 忽略 REQUEST_WINRESIZE/WINREPOSITION/WINCENTER）为根因修复；
+  M10 的 checkResize 主动查询保留作陈旧消息防线。b7 及更早 B 线包作废（左下）。
