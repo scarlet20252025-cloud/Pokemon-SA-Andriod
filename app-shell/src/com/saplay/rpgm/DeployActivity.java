@@ -154,7 +154,7 @@ public class DeployActivity extends Activity {
             throw new IllegalStateException("zip 内缺少 Data/Scripts.rxdata");
         }
         Log.i(TAG, "extracted " + deployedFiles + " files into " + target);
-        if (expectedFiles >= 0 && deployedFiles != expectedFiles) {
+        if (expectedFiles > 0 && deployedFiles != expectedFiles) {
             throw new IllegalStateException("部署不完整: " + deployedFiles + "/" + expectedFiles);
         }
     }
