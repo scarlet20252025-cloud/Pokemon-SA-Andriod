@@ -1,4 +1,4 @@
-# Wait for MuMu nx_main self-update to finish, then launch instance 1,
+﻿# Wait for MuMu nx_main self-update to finish, then launch instance 1,
 # wait for Android boot, install SAplay 1.3.0, grant all-files access, probe.
 $ErrorActionPreference = 'Continue'
 $mm  = 'E:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe'

@@ -4,6 +4,15 @@
 用户已确认：**仅自用/小范围分享**；**无真机，用本机安卓模拟器验证**。
 约束：复用现成成果；游戏素材不入库；不公开解密产物；公开发布前须作者授权 + GPL 源码义务。
 
+## 性能目标（用户 2026-12-01 补充：SAplay+原版数据性能损耗极大）
+
+SAplay 已是原生引擎，损耗来源与对策：
+1. **FUSE 存储**（/storage/emulated/0，4.6万小文件）→ 数据进私有 ext4（M4 deploy 模式即做）；
+2. **引擎优化级别未知**（作者 CI 构建）→ B 线自编 -O2/-O3（pif-android 先例：上游 -O0 改 -O2 提升明显）；
+3. **Ruby 无 JIT**（3.1 arm64 无 YJIT，MJIT 安卓不可用）→ 评估升级 mkxp-z/ruby 3.2/3.3（arm64 YJIT）；
+4. ppguard 解密/Java 桥：开销小。
+测量方法：MuMu 上同引擎对比「外置 FUSE 数据 vs 私有 ext4 数据」隔离存储收益；再对比 SAplay .so vs 自编 .so 隔离编译/JIT 收益（MuMu 有 x86 翻译，绝对值仅供参考，相对值有效）。
+
 ## 已定事实（详见 docs/01、02、03）
 
 - 游戏 = RMXP + Essentials，PC/安卓均跑 mkxp-z（Ruby 3.1）；SAplay = 作者私有 mkxp-z fork（pksa-android 私有仓，arm64-v8a，符号未 strip）。

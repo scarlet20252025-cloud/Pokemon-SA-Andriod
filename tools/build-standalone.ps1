@@ -1,13 +1,14 @@
-# Build standalone PKSA APK from decompiled SAplay (personal use).
+# Build standalone PKSA APK from decompiled SAplay (personal use). ASCII-only script.
 #   -Mode direct : launcher = MainActivity, game data stays external (/storage/emulated/0/mkxp-z)
 #   -Mode deploy : launcher = DeployActivity, embeds -GameZip into assets, first-run extract to private dir
-# Prereqs: work/saplay-decompiled (apktool d), tools/apktool.jar, tools/baksmali.jar,
+# Prereqs: work/saplay-decompiled (apktool d), tools/apktool.jar,
 #          E:\Android\Sdk (platforms;android-35, build-tools;35.0.0), JDK21.
+# NOTE: app label (strings.xml app_name) is maintained directly in the decompiled tree, not here.
 param(
     [ValidateSet('direct','deploy')][string]$Mode = 'direct',
-    [string]$GameZip = 'E:\Games\宝可梦SA2.3\PKSA-final-2-3-1.zip'
+    [string]$GameZip = 'E:\Games\Pokemon-SA-Andriod\work\game.zip'
 )
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
 $repo = 'E:\Games\Pokemon-SA-Andriod'
 $work = "$repo\work\saplay-decompiled"
 $sdk  = 'E:\Android\Sdk'
@@ -16,19 +17,13 @@ $ajar = "$sdk\platforms\android-35\android.jar"
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 $env:Path = "$env:JAVA_HOME\bin;$bt;$env:Path"
 
-Write-Output "[1] manifest + label ($Mode)"
+Write-Output "[1] manifest ($Mode)"
 Copy-Item "$repo\app-shell\manifests\AndroidManifest-$Mode.xml" "$work\AndroidManifest.xml" -Force
-$strings = "$work\res\values\strings.xml"
-if (Test-Path $strings) {
-    $c = Get-Content $strings -Raw -Encoding UTF8
-    $c = $c -replace '(<string name="app_name">)[^<]*', '${1}宝可梦SA'
-    [System.IO.File]::WriteAllText($strings, $c, (New-Object System.Text.UTF8Encoding $true))
-}
 
+$dex = "$repo\work\deploy-dex"
 if ($Mode -eq 'deploy') {
-    Write-Output '[2] compile DeployActivity (javac -> d8 -> baksmali)'
+    Write-Output '[2] compile DeployActivity (javac -> d8)'
     $cls = "$repo\work\deploy-classes"
-    $dex = "$repo\work\deploy-dex"
     if (Test-Path $cls) { Remove-Item $cls -Recurse -Force }
     if (Test-Path $dex) { Remove-Item $dex -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $cls, $dex | Out-Null
@@ -42,9 +37,6 @@ if ($Mode -eq 'deploy') {
     $classFiles = Get-ChildItem $cls -Recurse -Filter *.class | ForEach-Object { $_.FullName }
     & "$bt\d8.bat" --release --lib $ajar --output $dex $classFiles 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
-    if (Test-Path "$work\smali_classes2") { Remove-Item "$work\smali_classes2" -Recurse -Force }
-    & java -jar "$repo\tools\baksmali.jar" d "$dex\classes.dex" -o "$work\smali_classes2"
-    if ($LASTEXITCODE -ne 0) { throw 'baksmali failed' }
 
     Write-Output '[3] embed game.zip into assets (no-compress)'
     New-Item -ItemType Directory -Force -Path "$work\assets" | Out-Null
@@ -65,7 +57,7 @@ $yml = "$work\apktool.yml"
 $y = Get-Content $yml -Raw
 if ($y -match "versionCode:\s*'?(\d+)'?") {
     $vc = [int]$Matches[1] + 1
-    $y = $y -replace "versionCode:\s*'?\d+'?", "versionCode: '$vc'"
+    $y = $y -replace "versionCode:\s*'?\d+'?", "versionCode: $vc"
     [System.IO.File]::WriteAllText($yml, $y)
     Write-Output "  versionCode -> $vc"
 }
@@ -74,6 +66,20 @@ Write-Output '[5] apktool build (may take minutes with embedded data)'
 $unsigned = "$repo\work\pksa-unsigned.apk"
 & java -Xmx4g -jar "$repo\tools\apktool.jar" b "$work" -o $unsigned 2>&1 | Select-Object -Last 6
 if ($LASTEXITCODE -ne 0) { throw 'apktool build failed' }
+
+if ($Mode -eq 'deploy') {
+    Write-Output '[5b] inject classes2.dex (DeployActivity)'
+    Add-Type -AssemblyName System.IO.Compression
+    $zip = [System.IO.Compression.ZipFile]::Open($unsigned, 'Update')
+    $old = $zip.GetEntry('classes2.dex')
+    if ($old) { $old.Delete() }
+    $entry = $zip.CreateEntry('classes2.dex')
+    $es = $entry.Open()
+    $bytes = [System.IO.File]::ReadAllBytes("$dex\classes.dex")
+    $es.Write($bytes, 0, $bytes.Length)
+    $es.Close()
+    $zip.Dispose()
+}
 
 Write-Output '[6] zipalign'
 $aligned = "$repo\work\pksa-aligned.apk"
