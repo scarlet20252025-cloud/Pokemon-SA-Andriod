@@ -23,6 +23,8 @@
   - 真机（Snapdragon 710）A 线热启动 **22.8–23.9s**、B 线 b6 **22.1 / 24.2s** → **同设备 A/B 持平**：
     弱 CPU 上热启动大头是 Ruby/Essentials 初始化（两引擎都有磁盘 pathCache，扫描已不是瓶颈）；
     B 线价值在全开源引擎与 GPL 合规路径，不在速度；图像法墙钟，干净标题参考图 + logo 裁剪框；
+  - 真机局内渲染 **≈54–57fps**（b6：标题 56.6 / 局内 idle 57.1 / 走路 54.3，免 root SurfaceFlinger
+    present 时间戳法，`tools/measure-fps.ps1`）；偶发 ~300ms 单帧停顿待查；
   - MuMu（宿主 CPU 翻译 arm64）：外置 FUSE 冷扫描 **≈155s** → 私有 ext4 **≈8s（≈19×）**；暖机热启动 ≈4.2s；
     首启一次性解压 46,602 文件 ≈87s；**跨设备不比绝对值，只比同设备 A/B 差值**；
   - B 线弱 CPU 收益来源：pathCache v2 磁盘缓存命中跳过 4.6 万文件扫描（上游原本只有内存 map）+
