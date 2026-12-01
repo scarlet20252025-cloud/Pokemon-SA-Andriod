@@ -33,10 +33,11 @@ SAplay 已是原生引擎，损耗来源与对策：
 4. 增量更新：2.3.x 补丁包如何进包（versionCode 标记重解压 / 差量覆盖），M6 处理。
 
 ### B 线（并行，全开源升级）：逆向解密 + 开源引擎
-1. jadx 找 DEFAULT_KEYS 内嵌 byte[] / key 传递；Ghidra 看 0x65D4D4 的 key/nonce 派生（PC Game.exe 2.4.2/7b3b8b8 符号更全可对照）。
+1. ✔ **解密已还原并验证**（2026-12-01，docs/05）：26B 头 + IETF ChaCha20，密钥派生自 native 常量表；
+   Scripts 467/467、PluginScripts 482/482 zlib 解压成功；明文与 decrypt.py 在 work/ppguard/（不入库）。
 2. 基座 = reworked（CI 构建，本机无 Docker/WSL → GitHub Actions）+ packager 的 assets 解压/patches 流水线。
-3. 在 filesystem openReadRaw 加同款 ChaCha20 解密，或离线解密后以 vanilla 引擎跑（**解密产物仅自用，不公开**）。
-4. 价值：不依赖作者二进制、可跟进上游；也是 A 线失败兜底。
+3. **性能首选离线预解密**：明文 rxdata 进包，运行时零解密开销（原引擎 seek 重算密钥流有额外开销）。
+4. 自编引擎 -O2/-O3（pif-android 先例）；Ruby arm64 YJIT 无现成移植（mkxp-z/ruby 最高 3.1.7），列远期。
 
 ### C 线（兜底）：作者合作
 mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索要 ppguard 源码/未加密脚本/重打包授权。不阻塞 A/B。
@@ -54,9 +55,9 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
 
 - [x] M0 引擎鉴定 + 加密障碍确认
 - [x] M1 调研定稿 + SAplay 取证（docs/02、03）
-- [ ] M2 工具链就绪（SDK/apktool ✔，jadx/模拟器 ⏳）
-- [ ] M2.5 模拟器基线：原版 SAplay 进标题画面
-- [ ] M3 直启补丁 APK（数据仍外置）
-- [ ] M4 数据内嵌单 APK 完整可玩
-- [ ] M5 B 线：密钥确认 + 开源引擎跑通（可选并行）
-- [ ] M6 收尾：构建脚本/README/增量更新/Release
+- [x] M2 工具链就绪（SDK/apktool/jadx/MuMu；B 线 NDK 走 CI）
+- [x] M2.5 模拟器基线：原版 SAplay 进标题画面（MuMu 12 Android 15，docs/04）
+- [x] M3 直启补丁 APK（PKSA-direct，标题验证通过）
+- [x] M4 数据内嵌单 APK（deploy/明文两变体；ext4 冷扫描 8s vs FUSE 155s；GBK 名修复后 46,602 完整）
+- [x] M5 B 线：解密✔ + 自编 -O2 引擎 CI 绿✔ + drop-in 装机进标题✔（o3lto CI 亦绿）
+- [~] M6 收尾：README/docs/08✔；MIDI 加载✔（plain 终验）；终验链 plain-b/enc 跑完后更新数字；增量更新未做（自用暂不需要）
