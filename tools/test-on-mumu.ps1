@@ -7,12 +7,13 @@ param(
     [Parameter(Mandatory=$true)][string]$Apk,
     [string]$Activity = 'MainActivity',
     [int]$WaitSec = 60,
-    [string]$Shot = 'E:\Games\Pokemon-SA-Andriod\work\shot.png'
+    [string]$Shot = 'E:\Games\Pokemon-SA-Andriod\work\shot.png',
+    [string]$Serial = '127.0.0.1:16416'
 )
 $ErrorActionPreference = 'Continue'
 $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
-$s = '127.0.0.1:16416'
-& $adb connect $s 2>&1 | Out-Null
+$s = $Serial
+if ($s -match ':') { & $adb connect $s 2>&1 | Out-Null }
 Write-Output '[1] uninstall previous'
 & $adb -s $s uninstall com.saplay.rpgm 2>&1
 Write-Output '[2] install'
