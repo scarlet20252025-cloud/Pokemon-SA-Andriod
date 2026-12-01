@@ -193,3 +193,17 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   B 线收益不在速度，而在**全开源引擎 + GPL 合规路径 + 可继续优化（-O3/LTO、YJIT 远期）**。
 - 相对最初「SAplay + 外置 FUSE + 手动选目录」体验的收益：免外部存储/免手动部署、冷扫描 155s→8s（MuMu 口径）、
   首启一次解压后二启直进、MIDI 有声、单 APK 交付。真机「改造前」基线未测（需外置推 2.4GB + FUSE 冷扫描），留作可选补测。
+
+## 局内 FPS 与错位复现（2026-12-01 21:4x–21:5x，真机 SD710）
+
+- 新工具 `tools/measure-fps.ps1`：SurfaceFlinger `--latency` 取 SurfaceView 层 present 时间戳
+  （免 root，生产机可用），窗口内去重计数算 FPS + >33ms jank 数 + 最大间隔。
+  层名必须取 `SurfaceView - com.saplay.rpgm/...MainActivity#0`（ActivityRecord/Background/Bounds 行无数据）。
+- b6 实测：标题 idle **56.6fps**（jank5/maxgap300ms）；局内 idle **57.1fps**（jank6/217ms）；
+  局内走路 **54.3fps**（jank5/300ms）。≈60 帧目标基本达成，偶发 300ms 单帧停顿待查（疑似 GC/流式读）。
+- **用户澄清：游戏非触屏 UI，overlay 是虚拟按键**；直接点画面/存档框无效，只有按键按钮有效。
+  标题菜单读作者自动存档无响应（疑似 2.3.0 存档与 2.3.1 脚本不兼容被静默拒绝），局内数据改走「新的冒险」。
+- **错位冷启动复现✔**：`work/misalign-b6.png`（启动 30.8s）游戏区 1030x765 位于 (75,315)，
+  居中应为 (655,157)；局内同样错位（`ingame-end-b6.png`），切后台再回才居中。根因补丁子代理进行中。
+- 自动化链 `tools/real-ingame-chain.ps1`：重启→错位截图→标题→菜单→新的冒险→对话连确认→局内→
+  走路 FPS（Start-Job 并发测量+12s 按住下键）→idle FPS。支持 -Activity（direct 基线用 MainActivity）。
