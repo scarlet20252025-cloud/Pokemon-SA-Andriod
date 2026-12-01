@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:compileSdkVersion="33" android:compileSdkVersionCodename="13" android:installLocation="auto" package="com.saplay.rpgm" platformBuildVersionCode="33" platformBuildVersionName="13">
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+    <uses-permission android:maxSdkVersion="29" android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
+    <uses-feature android:name="android.hardware.type.pc" android:required="false"/>
+    <uses-feature android:glEsVersion="0x20000" android:required="true"/>
+    <supports-screens android:anyDensity="true" android:largeScreens="true" android:normalScreens="true" android:resizeable="true" android:smallScreens="true" android:xlargeScreens="true"/>
+    <application android:allowBackup="true" android:appCategory="game" android:banner="@mipmap/ic_banner" android:extractNativeLibs="true" android:hardwareAccelerated="true" android:icon="@mipmap/ic_launcher" android:isGame="true" android:label="@string/app_name" android:largeHeap="true" android:requestLegacyExternalStorage="true" android:theme="@style/AppTheme">
+        <activity android:exported="true" android:label="@string/app_name" android:launchMode="singleTop" android:name="com.saplay.rpgm.DeployActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:exported="true" android:label="@string/app_name" android:launchMode="singleTop" android:name="com.saplay.rpgm.ShelfActivity"/>
+        <activity android:alwaysRetainTaskState="true" android:configChanges="locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection" android:exported="true" android:label="@string/app_name" android:launchMode="singleTask" android:name="com.saplay.rpgm.MainActivity" android:preferMinimalPostProcessing="true" android:resizeableActivity="true" android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
+            </intent-filter>
+            <meta-data android:name="mkxp_debug" android:value="false"/>
+            <meta-data android:name="com.samsung.android.keepalive.density" android:value="true"/>
+            <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true"/>
+        </activity>
+        <activity-alias android:exported="true" android:label="SAplay (Debug)" android:name="com.saplay.rpgm.MainDebugActivity" android:targetActivity="com.saplay.rpgm.MainActivity">
+            <meta-data android:name="mkxp_debug" android:value="true"/>
+        </activity-alias>
+    </application>
+</manifest>
