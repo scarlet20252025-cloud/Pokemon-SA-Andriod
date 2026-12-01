@@ -122,11 +122,13 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   游戏错误弹窗 `TypeError: incompatible marshal file format ... 67.82 given`（67,82='C','R'=CRACKERS 魔数）。
   验收护栏只查 logcat「Ruby 已启动 + 无 FATAL + 部署计数」，**没有目视截图**；Ruby 启动≠进标题。
   教训：运行验收必须以截图目视/图像比对为准，logcat 只作辅助。
-- **根因**：ppguard 实际加密 **277 个条目**（Scripts/PluginScripts + 275 个 `Data/*.rxdata/.dat`：
-  地图/角色/道具等）。v1 `make_plain_zip.py` 只解密前 2 个；SAplay 引擎在 PHYSFS 读时按魔数逐文件解密，
-  故 A 线（含"明文"包）一直正常——**A 线"零运行时解密"此前也不成立**（仍解密 275 个数据文件）。
+- **根因**：ppguard 实际加密 **46,561 个条目**（几乎全部资产：Scripts/PluginScripts、275 个
+  `Data/*.rxdata/.dat`、以及全部 ogg/png 等音频图像）。v1 `make_plain_zip.py` 只解密前 2 个；
+  SAplay 引擎在 PHYSFS 读时按魔数逐文件解密，故 A 线（含"明文"包）一直正常——
+  **A 线"零运行时解密"此前完全不成立**（每次读任何资产都解密）。
   上游 mkxp-z 无 ppguard → B 线在 `StartGame load_data` 读 `Data/Actors.rxdata` 时拿到 CR 头直接 TypeError。
-- **修复**：`make_plain_zip.py` v2 对全部 CR 魔数条目离线解密（同密钥/算法，逐条校验 Marshal 4.8 头），
+- **修复**：`make_plain_zip.py` v2 对全部 CR 魔数条目离线解密（cryptography C 级 ChaCha20，
+  与参考实现自校验；`.rxdata/.dat` 逐条校验 Marshal 4.8 头，其余校验不再含 CR 魔数），
   重建 plain 与 b4（inject 自编引擎）；真机双变体复测中。
 - **vivo logcat 受限**：shell 读不到 app 的 SDL/mkxp 日志（measure-boot 全 TIMEOUT 但游戏实际在跑）→
   新增 `tools/measure-boot-real.ps1`：force-stop→am start→每 2s screencap 与已知标题参考图做
