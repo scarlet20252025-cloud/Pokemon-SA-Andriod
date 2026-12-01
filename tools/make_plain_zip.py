@@ -8,6 +8,7 @@ any CR-header file at read time so v1 still ran on A-line; the upstream mkxp-z
 Now every CRACKERS-ASS-HOLE entry is decrypted offline with the same key.
 Key/algorithm live in work/ppguard/decrypt.py (gitignored, never committed).
 """
+import struct
 import sys
 import zipfile
 
@@ -18,13 +19,31 @@ SRC = r"E:\Games\Pokemon-SA-Andriod\work\game.zip"
 DST = r"E:\Games\Pokemon-SA-Andriod\work\game-plain.zip"
 
 KEY = decrypt.derive_key()
+
+# C-speed ChaCha20 (pure-python fallback is ~0.7us/B = hours for 300MB).
+# cryptography nonce16 = counter(4 LE) || nonce12; our nonce12 = 00000000||nonce8, counter0=1.
+try:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+
+    def fast_xor(data, nonce8):
+        n16 = struct.pack("<I", 1) + b"\x00" * 4 + nonce8
+        e = Cipher(algorithms.ChaCha20(KEY, n16), mode=None).encryptor()
+        return e.update(data) + e.finalize()
+
+    probe = bytes(range(256)) * 4
+    assert fast_xor(probe, b"12345678") == decrypt.chacha20_xor(probe, KEY, b"12345678")
+    print("chacha: cryptography C path, self-check OK")
+except ImportError:
+    def fast_xor(data, nonce8):
+        return decrypt.chacha20_xor(data, KEY, nonce8)
+    print("chacha: pure-python fallback (slow)")
 decrypted = []
 bad = []
 with zipfile.ZipFile(SRC) as zin, zipfile.ZipFile(DST, "w", allowZip64=True) as zout:
     for info in zin.infolist():
         data = zin.read(info.filename)
         if data[:17] == decrypt.MAGIC and data[17] == 2:
-            plain = decrypt.chacha20_xor(data[26:], KEY, data[18:26])
+            plain = fast_xor(data[26:], data[18:26])
             if plain[:2] != b"\x04\x08":
                 bad.append((info.filename, plain[:2].hex()))
             ni = zipfile.ZipInfo(info.filename, date_time=info.date_time)
