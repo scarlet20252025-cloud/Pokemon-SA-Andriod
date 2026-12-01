@@ -9,6 +9,7 @@ param(
     [ValidateSet('direct','deploy')][string]$Mode = 'direct',
     [string]$GameZip = 'E:\Games\Pokemon-SA-Andriod\work\game.zip',
     [string]$OutTag = '',
+    [switch]$BypassOfficial,
     [switch]$FromUnsigned
 )
 $ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
@@ -25,6 +26,35 @@ $dex = "$repo\work\deploy-dex"
 if (-not $FromUnsigned) {
     Write-Output "[1] manifest ($Mode)"
     Copy-Item "$repo\app-shell\manifests\AndroidManifest-$Mode.xml" "$work\AndroidManifest.xml" -Force
+
+    if ($BypassOfficial) {
+        # Plaintext-script variant: author's verify() rejects plain scripts (sha256 + firstPlainSample).
+        # Personal use only: force the isOfficial result to true in MainActivity.onCreate.
+        Write-Output '[1b] bypass isOfficial gate (plain variant)'
+        $sm = "$work\smali\com\saplay\rpgm\MainActivity.smali"
+        $c = Get-Content $sm -Raw
+        $pattern = 'invoke-static \{v0\}, Lcom/saplay/rpgm/SaplayPackage;->isOfficial\(Ljava/io/File;\)Z\s*move-result v0'
+        $marker = 'const/4 v0, 0x1\s+nop\s+if-nez v0, :cond_0'
+        if ($c -match $pattern) {
+            $c = $c -replace $pattern, "const/4 v0, 0x1`n`n    nop"
+            [System.IO.File]::WriteAllText($sm, $c)
+            Write-Output '  gate patched'
+        } elseif ($c -match $marker) {
+            Write-Output '  gate already patched'
+        } else {
+            throw 'isOfficial gate pattern not found in MainActivity.smali'
+        }
+    } else {
+        # restore the gate if a previous plain build patched it
+        $sm = "$work\smali\com\saplay\rpgm\MainActivity.smali"
+        $c = Get-Content $sm -Raw
+        $marker = 'const/4 v0, 0x1\s+nop\s+if-nez v0, :cond_0'
+        if ($c -match $marker) {
+            $c = $c -replace $marker, "invoke-static {v0}, Lcom/saplay/rpgm/SaplayPackage;->isOfficial(Ljava/io/File;)Z`n`n    move-result v0`n`n    if-nez v0, :cond_0"
+            [System.IO.File]::WriteAllText($sm, $c)
+            Write-Output '  gate restored'
+        }
+    }
 
     if ($Mode -eq 'deploy') {
         Write-Output '[2] compile DeployActivity (javac -> d8)'

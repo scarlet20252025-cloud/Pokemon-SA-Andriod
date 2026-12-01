@@ -7,9 +7,12 @@
 
 ## 现状（2026-12-01）
 
-- 引擎鉴定完成：RPG Maker XP（RGSS1）+ Pokémon Essentials v21 系，PC/安卓均已跑在 **mkxp-z**（MRI Ruby 3.1）上，**不是 JoiPlay**。
-- 关键障碍：`Data/Scripts.rxdata` 与 `Data/PluginScripts.rxdata` 被作者自定义加密（POKE-PROTECT，magic `CRACKERS-ASS-HOLE`），只有作者的引擎（PC Game.exe / SAplay 的 .so）能解密。
-- 详见 [docs/01-事实鉴定.md](docs/01-事实鉴定.md) 与 [PLAN.md](PLAN.md)。
+- 引擎鉴定完成：RPG Maker XP（RGSS1）+ Pokémon Essentials v20.1，PC/安卓均已跑在 **mkxp-z**（MRI Ruby 3.1）上，**不是 JoiPlay**。
+- **加密已还原**（ppguard = 26B 头 + IETF ChaCha20；解密器与明文仅本地 `work/ppguard/`，不入库）→ 见 [docs/05](docs/05-加密方案还原.md)。
+- **MuMu 基线验证通过**：原版 SAplay + 外置数据在 Android 15 模拟器进标题画面；冷启动大头 = FUSE 上 4.6 万文件 pathCache 扫描（≈155s）。
+- A 线产物：`PKSA-direct.apk`（直启免选目录）、`PKSA-deploy.apk`（2.4GB 数据内嵌 + 首启解压到私有 ext4）、`PKSA-deploy-plain.apk`（明文脚本零解密开销，构建中）。
+- B 线（性能主线）：自编 -O2 mkxp-z 替换引擎 .so + 补 fluidsynth（SAplay 缺 MIDI）；JNI 契约已摸清（native 用方法名回调，无硬编码类路径）。
+- 详见 [docs/01-事实鉴定](docs/01-事实鉴定.md)、[docs/02-生态调研](docs/02-生态调研.md)、[docs/03-SAplay取证](docs/03-SAplay取证.md)、[docs/04-MuMu环境与性能测量](docs/04-MuMu环境与性能测量.md)、[PLAN](PLAN.md)。
 
 ## 路线（详见 PLAN.md）
 

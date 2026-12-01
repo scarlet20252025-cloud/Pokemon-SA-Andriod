@@ -38,3 +38,16 @@
 ## Ruby JIT 现状
 
 mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT 无现成移植，升级需自行 port（工作量大，暂列远期）。近期性能杠杆 = 存储 + 编译优化 + mkxp-z 配置。
+
+## 基线实测（M2.5，2026-12-01 16:42–16:46）
+
+- 原版 SAplay 1.3.0 + 外置 FUSE 数据（46,602 文件）→ **标题画面成功渲染**（work/mumu-title4.png）。
+- 冷启动时间线：am start 16:42:24 → SDL main 16:42:24.77 → RGSS1 判定 16:42:25 →
+  **pathCache 扫描 46,604 条写盘 16:44:59（≈155s，FUSE 上 4.6 万文件 stat 是冷启动大头）** →
+  Ruby 脚本跑起 16:45:04 → 标题可见 ≈16:45:3x。合计 ≈3 分钟（MuMu 翻译环境；真机会快但 FUSE 扫描仍在）。
+- pathCache 有磁盘缓存 `.saplay_pathcache.bin` → **二启应显著快**，测量时区分冷/热。
+- **MIDI 缺失**：`Failed to load libfluidsynth.so.3. Midi playback is disabled.` → SAplay 未带 fluidsynth，
+  .mid BGM 无声。B 线自编引擎需补 libfluidsynth（deps 里有 SDL2_sound 但 fluidsynth 另计）。
+- MediaProvider 持续高 CPU（索引外置目录）+ 每次写日志报 quota xattr 错误 → 外置 FUSE 的额外系统开销证据；
+  私有 ext4（M4）应消除这两项。
+- 推送实测：adb push 目录 46,602 文件 5.3 MB/s / 457s；单 zip 12.1 MB/s / 200s。
