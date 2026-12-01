@@ -103,3 +103,6 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
   对策：clean-room 给上游补磁盘持久化 pathCache（engine-patches 覆盖补丁，子代理进行中）；
   补上之前 **日常自用首选 A 线明文包**（有磁盘缓存 + 零解密），B 线作全开源兜底。
 - MuMu 翻译环境 + VM 冷暖状态使热启动绝对值有 ±3s 噪声；跨变体对比需同 VM 状态连测。
+- enc 终版（保护原样 + fluidsynth）：**MIDI loaded ok**、check ok、设备文件计数 **46,607**
+  （46,602 游戏文件 + marker/pathCache/首启生成物）；冷扫描写缓存 +18s、Ruby +25s；
+  热启动 load +2.2s / ruby +6.1s / wall **8.5s**。三变体终验全绿（chain2 DONE 18:1x）。

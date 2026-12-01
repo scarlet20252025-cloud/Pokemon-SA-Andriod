@@ -60,4 +60,5 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
 - [x] M3 直启补丁 APK（PKSA-direct，标题验证通过）
 - [x] M4 数据内嵌单 APK（deploy/明文两变体；ext4 冷扫描 8s vs FUSE 155s；GBK 名修复后 46,602 完整）
 - [x] M5 B 线：解密✔ + 自编 -O2 引擎 CI 绿✔ + drop-in 装机进标题✔（o3lto CI 亦绿）
-- [~] M6 收尾：README/docs/08✔；MIDI 加载✔（plain 终验）；终验链 plain-b/enc 跑完后更新数字；增量更新未做（自用暂不需要）
+- [x] M6 收尾：README/docs/08✔；三变体终验全绿（MIDI✔/完整性✔/热启动✔）；增量更新未做（自用暂不需要）
+- [~] M7（新增）：B 线 clean-room 磁盘 pathCache 补丁（子代理+CI），补上后 B 线热启动对齐 A 线
