@@ -70,6 +70,8 @@ if (-not $FromUnsigned) {
         )
         # inject expected file count so a partial deploy fails loudly
         Add-Type -AssemblyName System.IO.Compression.FileSystem
+        # .NET static APIs use PROCESS cwd, not the PS location -> resolve first
+        $GameZip = (Resolve-Path $GameZip).ProviderPath
         $za = [System.IO.Compression.ZipFile]::OpenRead($GameZip)
         $nfiles = @($za.Entries | Where-Object { -not $_.FullName.EndsWith('/') }).Count
         $za.Dispose()
