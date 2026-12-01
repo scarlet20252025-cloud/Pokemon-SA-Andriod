@@ -8,11 +8,13 @@ param(
     [Parameter(Mandatory=$true)][string]$Ref,
     [Parameter(Mandatory=$true)][string]$Label,
     [int]$TimeoutSec = 180,
-    [double]$MadMax = 8.0
+    [double]$MadMax = 8.0,
+    [string]$Crop = ''
 )
 $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
 $py = 'python'
 $cur = 'E:\Games\Pokemon-SA-Andriod\work\mb-cur.png'
+& $adb -s $Serial shell input keyevent KEYCODE_WAKEUP | Out-Null
 & $adb -s $Serial shell am force-stop com.saplay.rpgm | Out-Null
 Start-Sleep -Seconds 2
 $t0 = Get-Date
@@ -24,7 +26,7 @@ while ((Get-Date) -lt $deadline) {
     & $adb -s $Serial shell screencap -p /data/local/tmp/mb.png 2>$null | Out-Null
     & $adb -s $Serial pull /data/local/tmp/mb.png $cur 2>$null | Out-Null
     if (Test-Path $cur) {
-        $mad = [double](& $py 'E:\Games\Pokemon-SA-Andriod\tools\imgdiff.py' $cur $Ref 2>$null)
+        $mad = [double](& $py 'E:\Games\Pokemon-SA-Andriod\tools\imgdiff.py' $cur $Ref $Crop 2>$null)
         if ($mad -le $MadMax) { break }
     }
 }
