@@ -216,3 +216,15 @@ mkxp-z/ruby 官方分支最高 **mkxp-z-3.1.7**（无 3.2/3.3）→ arm64 YJIT �
 - A 线 SAplay 引擎首启**居中✔**（misalign-fuse.png），B 线上游首启左下 ⇒ 差异确在 native 尺寸消费（docs/06 M10）。
 - vivo 安装门禁对 13MB 的 direct 也触发（继续安装 tap 540 2210）；direct 的 manifest label 出现 GBK 乱码
   （「瀹濆彲姊SA」）， cosmetic 待修。
+
+## 左下错位真根因（2026-12-01 22:5x，MKXPDBG E 级日志实证）
+
+- b8 诊断日志：init 时 liveWin=2267x1080（正确居中 scOffset=413x0），**7ms 后 liveWin=1024x768**
+  （scSize=1024x768 scOffset=0x0）→ 渲染区=整个 1024x768 窗口，被 Android 停在左下 (75,315)。
+- 根因：RGSS `Graphics.resize_screen`（Essentials 标题/Intro 设 512x384）走上游
+  `REQUEST_WINRESIZE` → `SDL_SetWindowSize` → Android 上把全屏 SurfaceView 的 EGL surface
+  缩成 512x384 点×2=1024x768 像素；SAplay fork 在 Android 忽略窗口几何故无此问题。
+  此前 M10 的 checkResize 主动查询修的是「陈旧消息」，没修「窗口真被缩小」，故 b7 仍左下。
+- 修复 `be160d8`：覆盖层 eventthread.cpp 在 __ANDROID__ 下忽略 REQUEST_WINRESIZE/
+  WINREPOSITION/WINCENTER（只清 rqWindowAdjust 标志，内部 scRes 路径不变）；桌面行为不变。
+- b8 局内 FPS 补测：走路 54.4 / idle 54.9（jank5/533ms、7/400ms），与 b6 同量级。
