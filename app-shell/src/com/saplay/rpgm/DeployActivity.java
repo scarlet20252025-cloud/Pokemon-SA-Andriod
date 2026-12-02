@@ -74,6 +74,11 @@ public class DeployActivity extends Activity {
             @Override
             public void run() {
                 try {
+                    // Re-deploy must start clean: leftover files from an older
+                    // package (e.g. .webp or mojibake names) otherwise shadow the
+                    // new assets via basename matching and corrupt rendering.
+                    // Preserve player saves (存档 / Save).
+                    cleanTarget(target);
                     extract(target);
                     writeMarker(marker, fvc);
                     runOnUiThread(new Runnable() {
@@ -193,6 +198,33 @@ public class DeployActivity extends Activity {
         GameLibrary.setGamePath(this, target.getAbsolutePath());
         startActivity(new Intent(this, MainActivity.class));
         finish();
+    }
+
+    private static void cleanTarget(File target) {
+        File[] kids = target.listFiles();
+        if (kids == null) {
+            return;
+        }
+        for (File k : kids) {
+            String n = k.getName();
+            if (n.equals("存档") || n.equals("Save")) {
+                continue; // keep player progress
+            }
+            deleteTree(k);
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    deleteTree(k);
+                }
+            }
+        }
+        // best-effort; ignore failures (read-only leftovers harmless if unused)
+        f.delete();
     }
 
     private static void copyTree(File src, File dst) throws Exception {
