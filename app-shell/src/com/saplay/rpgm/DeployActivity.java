@@ -419,13 +419,16 @@ public class DeployActivity extends Activity {
     private static final class ZipRootEntry {
         final String name;
         final int method;
+        final long crc;
         final long compSize;
         final long uncompSize;
         final long localOffset;
 
-        ZipRootEntry(String name, int method, long compSize, long uncompSize, long localOffset) {
+        ZipRootEntry(String name, int method, long crc, long compSize,
+                     long uncompSize, long localOffset) {
             this.name = name;
             this.method = method;
+            this.crc = crc;
             this.compSize = compSize;
             this.uncompSize = uncompSize;
             this.localOffset = localOffset;
@@ -477,6 +480,7 @@ public class DeployActivity extends Activity {
             while (p + 46 <= cd.length && u32(cd, p) == 0x02014b50L) {
                 int flags = u16(cd, p + 8);
                 int method = u16(cd, p + 10);
+                long crc = u32(cd, p + 16);
                 long comp = u32(cd, p + 20);
                 long uncomp = u32(cd, p + 24);
                 int nlen = u16(cd, p + 28);
@@ -493,7 +497,7 @@ public class DeployActivity extends Activity {
                         idx.hasScripts = true;
                     }
                     if (name.indexOf('/') < 0) {
-                        idx.roots.add(new ZipRootEntry(name, method, comp, uncomp, lho));
+                        idx.roots.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
                     }
                 }
                 seen++;
@@ -570,6 +574,11 @@ public class DeployActivity extends Activity {
                 data = inflateRaw(raw, e.uncompSize);
             } else {
                 throw new IllegalStateException("unsupported compression " + e.method + ": " + e.name);
+            }
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(data, 0, data.length);
+            if ((crc.getValue() & 0xFFFFFFFFL) != e.crc) {
+                throw new IllegalStateException("crc mismatch: " + e.name);
             }
             OutputStream os = new FileOutputStream(out);
             try {
