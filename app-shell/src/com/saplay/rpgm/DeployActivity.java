@@ -166,57 +166,53 @@ public class DeployActivity extends Activity {
         if (tmp.exists()) {
             tmp.delete();
         }
-        long size = assetZipLength();
-        InputStream in = getAssets().open(ASSET_ZIP);
+        android.content.res.AssetFileDescriptor afd = getAssets().openFd(ASSET_ZIP);
+        long size = afd.getLength();
+        long startOff = afd.getStartOffset();
+        java.io.FileInputStream fis = new java.io.FileInputStream(afd.getFileDescriptor());
         try {
-            FileOutputStream os = new FileOutputStream(tmp);
+            java.nio.channels.FileChannel src = fis.getChannel();
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
             try {
-                byte[] buf = new byte[1024 * 1024];
+                java.nio.channels.FileChannel out = fos.getChannel();
                 long total = 0;
                 int lastPct = -5;
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    os.write(buf, 0, n);
+                while (size > 0 && total < size) {
+                    long n = src.transferTo(startOff + total, size - total, out);
+                    if (n <= 0) {
+                        break;
+                    }
                     total += n;
-                    if (size > 0) {
-                        int pct = (int) Math.min(99, total * 100 / size);
-                        if (pct >= lastPct + 5) {
-                            lastPct = pct;
-                            final int shown = pct;
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (dialog != null) {
-                                        dialog.setMessage("正在复制游戏数据 " + shown + "%…");
-                                    }
+                    int pct = (int) Math.min(99, total * 100 / size);
+                    if (pct >= lastPct + 5) {
+                        lastPct = pct;
+                        final int shown = pct;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (dialog != null) {
+                                    dialog.setMessage("正在复制游戏数据 " + shown + "%…");
                                 }
-                            });
-                        }
+                            }
+                        });
                     }
                 }
-                os.getFD().sync();
+                // No fsync here: the copy itself is fast (sendfile); an explicit
+                // force() blocks on 1 GB of writeback and made the dialog sit at 99%.
+                // A truncated copy is detected by the length check below (and next launch).
             } finally {
-                os.close();
+                fos.close();
             }
         } finally {
-            in.close();
+            fis.close();
+            afd.close();
         }
-        if (size > 0 && tmp.length() != size) {
-            throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + size);
-        }
-        if (dst.exists() && !dst.delete()) {
-            throw new IllegalStateException("无法覆盖旧 game.zip");
-        }
-        if (!tmp.renameTo(dst)) {
-            throw new IllegalStateException("无法重命名 game.zip");
+        long expected = size;
+        if (expected > 0 && tmp.length() != expected) {
+            throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + expected);
         }
     }
 
-    /**
-     * Extract only root-level entries (Game.ini, mkxp.json, preload *.rb,
-     * soundfont.sf2, ...). The engine reads those through the real filesystem
-     * before/outside PhysFS.
-     */
     private void extractBootstrap(File target) throws Exception {
         if (!target.exists() && !target.mkdirs()) {
             throw new IllegalStateException("mkdir failed: " + target);
