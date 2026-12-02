@@ -1023,12 +1023,18 @@ class File
     end
 
     # Read-only opens fall back to the mounted archive. Modes containing
-    # 'w', 'a' or '+' keep the original behavior (saves stay on real disk).
+    # 'w', 'a' or '+' keep the original behavior (saves stay on real disk);
+    # nil/empty mode and integer RDONLY count as read-only (pbRgssOpen
+    # passes nil explicitly).
     def open(path, mode = "r", *rest, &blk)
-      m = mode.to_s
-      unless m.start_with?("r") && !m.include?("+")
-        return pksa_real_open(path, mode, *rest, &blk)
-      end
+      read_only =
+        if mode.is_a?(Integer)
+          (mode & 0x3) == 0
+        else
+          m = mode.to_s
+          (m.empty? || m.start_with?("r")) && !m.include?("+")
+        end
+      return pksa_real_open(path, mode, *rest, &blk) unless read_only
 
       io = nil
       begin
