@@ -56,11 +56,12 @@ public class DeployActivity extends Activity {
      * Docs/12 no-copy mount: keep assets/game.zip inside the APK and pass its
      * fd + startOffset + length to the engine (see zipassetio.h). The engine
      * duplicates the fd and pread()s it; the Java side must never close it.
-     * Any failure here falls back to copyAssetZip(); a native mount failure
-     * leaves FD_FAIL_FLAG behind so the next launch takes the copy path.
+     * Any failure here falls back to copyAssetZip(); a failed native mount (or
+     * a crash before the engine finishes initialising) leaves FD_ATTEMPT_FLAG
+     * behind so the next launch takes the copy path.
      */
     private static final boolean ZIP_MOUNT_IO = true;
-    private static final String FD_FAIL_FLAG = ".pksa_fd_failed";
+    private static final String FD_ATTEMPT_FLAG = ".pksa_fd_attempt";
     /** JNI contract read by main.cpp through DeployActivity's ClassLoader. */
     static int ZIP_ASSET_FD = -1;
     static long ZIP_ASSET_OFFSET = -1L;
@@ -83,7 +84,7 @@ public class DeployActivity extends Activity {
         }
         final File target = new File(getFilesDir(), "game");
         final File zip = new File(getFilesDir(), ZIP_NAME);
-        final File fdFailFlag = new File(target, FD_FAIL_FLAG);
+        final File fdAttemptFlag = new File(target, FD_ATTEMPT_FLAG);
         File marker = new File(target, MARKER);
         File scripts = new File(target, "Data/Scripts.rxdata");
         int vc = 1;
@@ -91,14 +92,19 @@ public class DeployActivity extends Activity {
             vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
         } catch (Exception ignored) {
         }
-        // Captured before the deploy thread runs cleanTarget(), which removes
-        // the marker; a failed native mount leaves it for the next launch.
-        final boolean skipFd = fdFailFlag.exists();
+        // Captured before the deploy thread runs cleanTarget(), which removes the
+        // marker. It exists only if the previous fd launch never reached the
+        // end of engine init (native deletes it there), so treat that as a
+        // failed attempt and use the proven copy path this time.
+        final boolean skipFd = fdAttemptFlag.exists();
         if (marker.exists() && readMarker(marker) == vc) {
             // Docs/12 first: prefer the in-APK asset even if an old 993 MB
             // copy is still lying around (a native mount failure sets skipFd,
             // which keeps this from looping).
             if (ZIP_MOUNT && ZIP_MOUNT_IO && !skipFd && attachAssetZipFd()) {
+                // Arm before launching: native deletes it once engine init
+                // finishes; if we die earlier, the next launch uses copy.
+                armFdAttempt(fdAttemptFlag);
                 deleteStaleZip(zip);
                 launch(target);
                 return;
@@ -152,7 +158,7 @@ public class DeployActivity extends Activity {
                                     try {
                                         extractBootstrap(target);
                                         enableZipMount(target, true);
-                                        fdFailFlag.delete();
+                                        armFdAttempt(fdAttemptFlag);
                                         deleteStaleZip(zip);
                                         fdOk = true;
                                         gamePath = target;
@@ -176,7 +182,7 @@ public class DeployActivity extends Activity {
                                 extractBootstrap(target);
                                 enableZipMount(target, false);
                                 verifyZip(zip);
-                                fdFailFlag.delete();
+                                fdAttemptFlag.delete();
                                 gamePath = zip;
                                 Log.e(TAG, "zip ready (copy): " + zip + " ("
                                         + zip.length() + " bytes)");
@@ -351,6 +357,25 @@ public class DeployActivity extends Activity {
         new File(zip.getPath() + ".part").delete();
         if (zip.exists() && zip.delete()) {
             Log.e(TAG, "removed stale copy " + zip);
+        }
+    }
+
+    /**
+     * Arm the fd-attempt marker before handing control to the engine. Native
+     * deletes it only after SharedState finishes initialising; if the process
+     * dies earlier (bad Io, mount crash, OOM) the marker survives and the
+     * next launch uses the copied-zip path instead of crash-looping.
+     */
+    private static void armFdAttempt(File flag) {
+        try {
+            OutputStream os = new FileOutputStream(flag);
+            try {
+                os.write('1');
+            } finally {
+                os.close();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "could not arm fd attempt marker", e);
         }
     }
 

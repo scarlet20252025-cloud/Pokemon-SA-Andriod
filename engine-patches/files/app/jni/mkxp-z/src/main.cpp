@@ -459,8 +459,8 @@ int main(int argc, char *argv[])
 				fd, offset, length, (int) got);
 
 			if (!got) {
-				/* Tell the shell to use the proven copy path next launch. */
-				FILE *flag = fopen(".pksa_fd_failed", "wb");
+				/* Tell the shell this fd attempt did not complete; next launch copies. */
+				FILE *flag = fopen(".pksa_fd_attempt", "wb");
 				if (flag)
 					fclose(flag);
 				showInitError("zipMountIo is enabled but the APK asset fd is unavailable");

@@ -146,6 +146,9 @@ struct SharedStatePrivate
 		 * Only active when the shell wrote "zipMountIo": true, so the docs/11
 		 * copied-zip path below stays byte-for-byte unchanged otherwise. */
 		const bool zipAssetMount = config.zipMountIo && zipasset::active();
+		/* Only disarm the shell's attempt marker when the APK asset is the
+		 * mount that actually succeeded (not the copied-zip fallback). */
+		bool zipAssetMounted = false;
 
 		/* SA drop-in zip mount (docs/11): when GAME_PATH was an archive,
 		 * config.gameFolder holds the zip path. Mount the writable cwd first
@@ -159,13 +162,13 @@ struct SharedStatePrivate
 		if (zipAssetMount) {
 			fileSystem.addPath(".");
 			if (fileSystem.addZipAsset("game.zip")) {
+				zipAssetMounted = true;
 				/* Saves/patches must still land on real storage, never in the
 				 * APK. "." is the writable cwd (files/game). */
 				if (!PHYSFS_setWriteDir(".")) {
 					PKSA_LOGE("ZIPFD setWriteDir failed: %s",
 					          PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
 				}
-				unlink(".pksa_fd_failed");
 				PKSA_LOGE("ZIPFD mount ok: offset=%lld length=%lld (no copy)",
 				          (long long) zipasset::source().offset,
 				          (long long) zipasset::length());
@@ -173,7 +176,7 @@ struct SharedStatePrivate
 				/* Fail closed: leave a marker so the shell uses the proven
 				 * copy path on the next launch, and try an old copied zip if
 				 * one is still around. */
-				FILE *flag = fopen(".pksa_fd_failed", "wb");
+				FILE *flag = fopen(".pksa_fd_attempt", "wb");
 				if (flag)
 					fclose(flag);
 				PKSA_LOGE("ZIPFD mount failed; falling back");
@@ -223,6 +226,13 @@ struct SharedStatePrivate
 		 * no need to do it on startup */
 		if (rgssVer <= 2)
 			midiState.initIfNeeded(threadData->config);
+
+		/* docs/12: the fd mount, path-cache scan and font scan all made it
+		 * through. Disarm the shell's attempt marker now; a crash before this
+		 * point leaves it in place, so the next launch takes the copied-zip
+		 * path instead of crash-looping on a bad Io. */
+		if (zipAssetMounted)
+			unlink(".pksa_fd_attempt");
 	}
 
 	~SharedStatePrivate()
