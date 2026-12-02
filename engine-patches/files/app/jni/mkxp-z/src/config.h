@@ -79,6 +79,12 @@ struct Config {
      * writable. Off by default so an extracted game folder behaves exactly
      * as before (docs/11). */
     bool zipMount;
+
+    /* SA drop-in: mount assets/game.zip straight out of the APK through the
+     * AssetFileDescriptor window the shell passes in, without copying it to
+     * files/. Only honoured together with zipMount; off by default so old
+     * shells keep the copied-zip behaviour (docs/12). */
+    bool zipMountIo;
     
     std::string dataPathOrg;
     std::string dataPathApp;

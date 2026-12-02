@@ -35,6 +35,7 @@
 #include "sharedstate.h"
 
 #include <physfs.h>
+#include "zipassetio.h"
 
 #include <algorithm>
 #include <dirent.h>
@@ -592,6 +593,31 @@ void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) 
     if (reload) reloadPathCache();
 }
 
+bool FileSystem::addZipAsset(const char *name, const char *mountpoint, bool reload) {
+    PHYSFS_Io *io = zipasset::createIo();
+    if (!io) {
+        Debug() << "zipAsset: could not create PHYSFS_Io";
+        return false;
+    }
+
+    if (!PHYSFS_mountIo(io, name, mountpoint, 1)) {
+        PHYSFS_ErrorCode err = PHYSFS_getLastErrorCode();
+        const char *errStr = PHYSFS_getErrorByCode(err);
+        Debug() << "zipAsset: mount failed (" << errStr << ")";
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+                            "ZIPFD mountIo failed: %s", errStr);
+#endif
+        /* PHYSFS_mountIo() does not destroy the io when it fails. */
+        io->destroy(io);
+        return false;
+    }
+
+    Debug() << "zipAsset: mounted" << name << "from APK asset fd";
+    if (reload) reloadPathCache();
+    return true;
+}
+
 void FileSystem::removePath(const char *path, bool reload) {
     
     if (!PHYSFS_unmount(path)) {
@@ -873,8 +899,16 @@ static bool pathCacheComputeStamp(uint64_t &stampOut) {
 
     struct stat st;
     if (stat(*it, &st)) {
-      ok = false;
-      break;
+      /* docs/12: an APK-asset mount has no real path, so stat() cannot
+       * identify it. Fall back to the APK's own size+mtime; anything else is
+       * still a hard stamp failure (memory-only path cache). */
+      uint64_t apkStamp = 0;
+      if (!zipasset::fingerprint(apkStamp)) {
+        ok = false;
+        break;
+      }
+      hash = pathCacheFnv1a(hash, &apkStamp, sizeof(apkStamp));
+      continue;
     }
 
     if (S_ISDIR(st.st_mode)) {

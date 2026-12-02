@@ -23,6 +23,7 @@
 
 #include "util.h"
 #include "filesystem.h"
+#include "zipassetio.h"
 #include "graphics.h"
 #include "input.h"
 #include "audio.h"
@@ -42,6 +43,13 @@
 #include <stdio.h>
 #include <string>
 #include <chrono>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define PKSA_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy", __VA_ARGS__)
+#else
+#define PKSA_LOGE(...) do { } while (0)
+#endif
 
 SharedState *SharedState::instance = 0;
 int SharedState::rgssVersion = 0;
@@ -133,6 +141,12 @@ struct SharedStatePrivate
 			fclose(tmp);
 		}
 
+		/* SA drop-in no-copy mount (docs/12): the shell kept assets/game.zip
+		 * inside the APK and passed its fd window in through DeployActivity.
+		 * Only active when the shell wrote "zipMountIo": true, so the docs/11
+		 * copied-zip path below stays byte-for-byte unchanged otherwise. */
+		const bool zipAssetMount = config.zipMountIo && zipasset::active();
+
 		/* SA drop-in zip mount (docs/11): when GAME_PATH was an archive,
 		 * config.gameFolder holds the zip path. Mount the writable cwd first
 		 * (bootstrap Game.ini/mkxp.json, saves and dev overrides win) and the
@@ -142,7 +156,37 @@ struct SharedStatePrivate
 			!config.gameFolder.empty() &&
 			mkxp_fs::fileExists(config.gameFolder.c_str());
 
-		if (gameFolderIsArchive) {
+		if (zipAssetMount) {
+			fileSystem.addPath(".");
+			if (fileSystem.addZipAsset("game.zip")) {
+				/* Saves/patches must still land on real storage, never in the
+				 * APK. "." is the writable cwd (files/game). */
+				if (!PHYSFS_setWriteDir(".")) {
+					PKSA_LOGE("ZIPFD setWriteDir failed: %s",
+					          PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
+				}
+				unlink(".pksa_fd_failed");
+				PKSA_LOGE("ZIPFD mount ok: offset=%lld length=%lld (no copy)",
+				          (long long) zipasset::source().offset,
+				          (long long) zipasset::length());
+			} else {
+				/* Fail closed: leave a marker so the shell uses the proven
+				 * copy path on the next launch, and try an old copied zip if
+				 * one is still around. */
+				FILE *flag = fopen(".pksa_fd_failed", "wb");
+				if (flag)
+					fclose(flag);
+				PKSA_LOGE("ZIPFD mount failed; falling back");
+				if (mkxp_fs::fileExists("game.zip"))
+					fileSystem.addPath("game.zip");
+				else
+					throw Exception(Exception::PHYSFSError,
+						"zipMountIo: failed to mount the APK asset and no game.zip fallback exists");
+			}
+			/* Zip entries are GBK-named in the author's package; enable the
+			 * UTF-8 request alias fallback only in zip modes (docs/11). */
+			fileSystem.setUtf8Aliases(true);
+		} else if (gameFolderIsArchive) {
 			fileSystem.addPath(".");
 			fileSystem.addPath(config.gameFolder.c_str());
 			/* Zip entries are GBK-named in the author's package; enable the

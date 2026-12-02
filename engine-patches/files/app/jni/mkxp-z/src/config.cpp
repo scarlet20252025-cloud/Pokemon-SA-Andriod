@@ -175,6 +175,8 @@ void Config::read(int argc, char *argv[]) {
         {"pathCacheDisk", true},
         /* SA drop-in zip mount: opt-in, see main.cpp and docs/11. */
         {"zipMount", false},
+        /* SA drop-in APK-asset mount: needs zipMount, see docs/12. */
+        {"zipMountIo", false},
         {"useScriptNames", 1},
         {"preloadScript", json::array({})},
         {"RTP", json::array({})},
@@ -252,6 +254,7 @@ try { exp } catch (...) {}
     SET_OPT(pathCache, boolean);
     SET_OPT(pathCacheDisk, boolean);
     SET_OPT(zipMount, boolean);
+    SET_OPT(zipMountIo, boolean);
     SET_OPT_CUSTOMKEY(jit.enabled, JITEnable, boolean);
     SET_OPT_CUSTOMKEY(jit.verboseLevel, JITVerboseLevel, integer);
     SET_OPT_CUSTOMKEY(jit.maxCache, JITMaxCache, integer);

@@ -40,6 +40,12 @@ public:
 	~FileSystem();
 
 	void addPath(const char *path, const char *mountpoint = 0, bool reload = false);
+
+    /* Mount the APK's assets/game.zip through the fd window published by the
+     * shell (SA drop-in overlay, docs/12). Returns false instead of throwing
+     * so the caller can fall back to the copied zip. */
+    bool addZipAsset(const char *name, const char *mountpoint = 0, bool reload = false);
+
     void removePath(const char *path, bool reload = false);
 
     /* Enable/disable the GBK->UTF-8 entry-name fallback used when the game

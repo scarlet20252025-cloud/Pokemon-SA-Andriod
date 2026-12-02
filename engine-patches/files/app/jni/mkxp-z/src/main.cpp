@@ -46,6 +46,7 @@
 #include "display/gl/gl-debug.h"
 #include "display/gl/gl-fun.h"
 #include "filesystem/filesystem.h"
+#include "zipassetio.h"
 #include "system/system.h"
 
 #if defined(__WIN32__)
@@ -200,6 +201,88 @@ static void showInitError(const std::string &msg)
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mkxp-z", msg.c_str(), 0);
 }
 
+#ifdef MKXPZ_BUILD_ANDROID
+/* docs/12: read the AssetFileDescriptor window (fd/offset/length) that the
+ * shell published on DeployActivity. A plain FindClass() from the SDL thread
+ * is not guaranteed to see application classes, so resolve the class through
+ * the activity's own ClassLoader. Missing class/fields are not fatal: the
+ * caller falls back to the copied zip. */
+static bool readZipAssetFd(JNIEnv *env, jobject activity,
+                           int &fd, long long &offset, long long &length)
+{
+	fd = -1;
+	offset = -1;
+	length = -1;
+
+	jclass activityCls = env->GetObjectClass(activity);
+	if (!activityCls) {
+		env->ExceptionClear();
+		return false;
+	}
+
+	jclass classCls = env->FindClass("java/lang/Class");
+	jmethodID getClassLoader = classCls ?
+		env->GetMethodID(classCls, "getClassLoader", "()Ljava/lang/ClassLoader;") : NULL;
+	jobject loader = getClassLoader ?
+		env->CallObjectMethod(activityCls, getClassLoader) : NULL;
+	if (env->ExceptionCheck()) {
+		env->ExceptionClear();
+		loader = NULL;
+	}
+
+	jclass loaderCls = env->FindClass("java/lang/ClassLoader");
+	jmethodID loadClass = loaderCls ?
+		env->GetMethodID(loaderCls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
+
+	jclass deployCls = NULL;
+	if (loader && loadClass) {
+		jstring name = env->NewStringUTF("com.saplay.rpgm.DeployActivity");
+		deployCls = (jclass) env->CallObjectMethod(loader, loadClass, name);
+		env->DeleteLocalRef(name);
+	}
+	if (env->ExceptionCheck()) {
+		env->ExceptionClear();
+		deployCls = NULL;
+	}
+
+	bool ok = false;
+	if (deployCls) {
+		/* Old shells do not have these fields; clear the pending
+		 * NoSuchFieldError before the next lookup. */
+		auto staticField = [&](const char *name, const char *sig) -> jfieldID {
+			jfieldID f = env->GetStaticFieldID(deployCls, name, sig);
+			if (!f && env->ExceptionCheck())
+				env->ExceptionClear();
+			return f;
+		};
+		jfieldID fdField = staticField("ZIP_ASSET_FD", "I");
+		jfieldID offsetField = staticField("ZIP_ASSET_OFFSET", "J");
+		jfieldID lengthField = staticField("ZIP_ASSET_LENGTH", "J");
+		if (fdField && offsetField && lengthField) {
+			fd = env->GetStaticIntField(deployCls, fdField);
+			offset = (long long) env->GetStaticLongField(deployCls, offsetField);
+			length = (long long) env->GetStaticLongField(deployCls, lengthField);
+			ok = true;
+		}
+		if (env->ExceptionCheck()) {
+			env->ExceptionClear();
+			ok = false;
+		}
+	}
+
+	if (deployCls)
+		env->DeleteLocalRef(deployCls);
+	if (loader)
+		env->DeleteLocalRef(loader);
+	if (loaderCls)
+		env->DeleteLocalRef(loaderCls);
+	if (classCls)
+		env->DeleteLocalRef(classCls);
+	env->DeleteLocalRef(activityCls);
+	return ok;
+}
+#endif /* MKXPZ_BUILD_ANDROID */
+
 static void setupWindowIcon(const Config &conf, SDL_Window *win)
 {
 	SDL_RWops *iconSrc;
@@ -349,6 +432,48 @@ int main(int argc, char *argv[])
 		}
 		conf.gameFolder = g_zipGamePath;
 	}
+
+#ifdef MKXPZ_BUILD_ANDROID
+	/* docs/12: the shell deployed the archive in place and passed the APK
+	 * asset window (fd/offset/length) through DeployActivity. This only
+	 * applies when GAME_PATH is the ordinary writable directory; a real zip
+	 * GAME_PATH keeps the docs/11 copy path above. */
+	if (conf.zipMountIo) {
+		if (!conf.zipMount) {
+			Debug() << "zipAsset: \"zipMountIo\" ignored (\"zipMount\" is false)";
+		} else if (!g_zipGamePath.empty()) {
+			Debug() << "zipAsset: \"zipMountIo\" ignored (GAME_PATH is a real archive)";
+		} else {
+			JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
+			jobject activity = (jobject) SDL_AndroidGetActivity();
+			int fd = -1;
+			long long offset = -1;
+			long long length = -1;
+			const bool got =
+				readZipAssetFd(env, activity, fd, offset, length) &&
+				zipasset::set(fd, offset, length);
+			env->DeleteLocalRef(activity);
+
+			__android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+				"ZIPFD native: fd=%d offset=%lld length=%lld ok=%d",
+				fd, offset, length, (int) got);
+
+			if (!got) {
+				/* Tell the shell to use the proven copy path next launch. */
+				FILE *flag = fopen(".pksa_fd_failed", "wb");
+				if (flag)
+					fclose(flag);
+				showInitError("zipMountIo is enabled but the APK asset fd is unavailable");
+				SDL_Quit();
+				return 0;
+			}
+
+			Debug() << "zipAsset: APK asset fd" << fd
+			        << "offset" << (long long) offset
+			        << "length" << (long long) length;
+		}
+	}
+#endif
 
 #if defined(__WIN32__)
 	// Create a debug console in debug mode
