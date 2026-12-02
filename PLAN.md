@@ -73,3 +73,5 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
 - [x] M11：体积压缩 slim（删无用 312 + WebP 无损 36,048 + OGG -q:a 2 + wav 内容重编码）→
       **slim-final 1048.1MB（−41%）**，真机居中✔/webp✔/零 E 错误/热启动 23.6s/局内 57.1/55.7fps；
       仅 B 线（webp）；FUSE 基线冷 53.2s/局内 56–57fps 入库（docs/09）
+- [x] M12：slim 黑屏根因链定位（WEBP init→openRead→Ruby File.exist?/Dir.glob）；
+      决策 slim 保留 PNG（nowebp 1218.7MB −34%），真机标题✔居中✔；webp 变体作废（docs/09）
