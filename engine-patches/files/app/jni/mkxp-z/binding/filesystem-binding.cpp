@@ -132,14 +132,35 @@ RB_METHOD(fileIntRead) {
 RB_METHOD(fileIntClose) {
     RB_UNUSED_PARAM;
 
-    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    /* IO#close is idempotent: a second close (or the GC free that follows an
+     * explicit one) must be a no-op, not a "No instance data" exception.
+     * Read the raw slot instead of getPrivateData(), which raises on NULL. */
+#if RAPI_FULL > 187
+    SDL_RWops *ops = static_cast<SDL_RWops *>(RTYPEDDATA_DATA(self));
+#else
+    SDL_RWops *ops = static_cast<SDL_RWops *>(DATA_PTR(self));
+#endif
+    if (!ops)
+        return Qnil;
+
     SDL_RWclose(ops);
     SDL_FreeRW(ops);
-    /* Do not let a later method call or free() touch the closed handle.
-     * getPrivateData() raises on NULL, which is the desired "closed stream". */
+    /* Do not let a later method call or free() touch the closed handle. */
     setPrivateData(self, (void *) NULL);
 
     return Qnil;
+}
+
+RB_METHOD(fileIntRewind) {
+    RB_UNUSED_PARAM;
+
+    /* CRuby implements IO#rewind on the file descriptor, so FileInt has to
+     * forward it to the RWops; scripts rewind after probing a header. */
+    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    if (SDL_RWseek(ops, 0, SEEK_SET) < 0)
+        rb_raise(rb_eIOError, "invalid seek position");
+
+    return INT2FIX(0);
 }
 
 RB_METHOD(fileIntGetByte) {
@@ -373,6 +394,7 @@ void fileIntBindingInit() {
     _rb_define_method(klass, "pos", fileIntPos);
     _rb_define_method(klass, "pos=", fileIntSetPos);
     _rb_define_method(klass, "seek", fileIntSeek);
+    _rb_define_method(klass, "rewind", fileIntRewind);
     _rb_define_method(klass, "eof?", fileIntEof);
     _rb_define_method(klass, "size", fileIntSize);
     _rb_define_method(klass, "binmode", fileIntBinmode);

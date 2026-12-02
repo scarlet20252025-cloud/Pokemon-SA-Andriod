@@ -469,6 +469,67 @@ static PHYSFS_EnumerateCallbackResult aliasEnumCB(void *d, const char *,
 	return PHYSFS_ENUM_OK;
 }
 
+/* Resolve one path component to the archive's raw spelling: literal first,
+ * then a case/GBK-insensitive scan of the already-resolved parent. */
+static bool fsResolveComponent(const std::string &parent,
+                               const std::string &wantComp,
+                               std::string &rawOut)
+{
+	std::string literal = parent.empty() ? wantComp : parent + "/" + wantComp;
+
+	PHYSFS_Stat st;
+	if (PHYSFS_stat(literal.c_str(), &st)) {
+		rawOut = wantComp;
+		return true;
+	}
+
+	std::string wantLower(wantComp);
+	strTolower(wantLower);
+
+	AliasEnumData data;
+	data.wantLower = &wantLower;
+
+	if (!PHYSFS_enumerate(parent.c_str(), aliasEnumCB, &data))
+		return false;
+	if (data.rawName.empty())
+		return false;
+
+	rawOut = data.rawName;
+	return true;
+}
+
+/* Rebuild a directory path from the raw archive spellings, component by
+ * component. Needed because a GBK zip may also store non-ASCII *directory*
+ * names, and because the request may use a different case than the archive
+ * in any component; PhysFS itself is byte- and case-sensitive. Only runs on
+ * the alias fallback path, i.e. after the plain lookup already failed. */
+static bool fsResolveDirAlias(const std::string &dir, std::string &out)
+{
+	out.clear();
+	if (dir.empty())
+		return true;
+
+	std::string cur;
+	size_t start = 0;
+	while (start <= dir.size()) {
+		size_t slash = dir.find('/', start);
+		std::string comp = (slash == std::string::npos) ?
+		                   dir.substr(start) : dir.substr(start, slash - start);
+		if (!comp.empty()) {
+			std::string raw;
+			if (!fsResolveComponent(cur, comp, raw))
+				return false;
+			cur = cur.empty() ? raw : cur + "/" + raw;
+		}
+		if (slash == std::string::npos)
+			break;
+		start = slash + 1;
+	}
+
+	out = cur;
+	return true;
+}
+
 /* Resolve a UTF-8 request to the raw (GBK) archive path. Only used after a
  * normal PhysFS open/exists failed and only for non-ASCII basenames. */
 static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
@@ -485,15 +546,19 @@ static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
 	std::string wantLower(base);
 	strTolower(wantLower);
 
+	std::string realDir;
+	if (!fsResolveDirAlias(dir, realDir))
+		return false;
+
 	AliasEnumData data;
 	data.wantLower = &wantLower;
 
-	if (!PHYSFS_enumerate(dir.c_str(), aliasEnumCB, &data))
+	if (!PHYSFS_enumerate(realDir.c_str(), aliasEnumCB, &data))
 		return false;
 	if (data.rawName.empty())
 		return false;
 
-	rawOut = dir.empty() ? data.rawName : dir + "/" + data.rawName;
+	rawOut = realDir.empty() ? data.rawName : realDir + "/" + data.rawName;
 	return true;
 }
 
@@ -614,6 +679,9 @@ bool FileSystem::addZipAsset(const char *name, const char *mountpoint, bool relo
     }
 
     Debug() << "zipAsset: mounted" << name << "from APK asset fd";
+    /* Remember the search-path entry so the disk path-cache stamp can tell
+     * this virtual mount apart from a real file of the same name. */
+    zipasset::setMountName(name);
     if (reload) reloadPathCache();
     return true;
 }
@@ -898,9 +966,23 @@ static bool pathCacheComputeStamp(uint64_t &stampOut) {
     hash = pathCacheFnv1a(hash, *it, strlen(*it));
 
     struct stat st;
+    /* docs/12: an APK-asset mount has no real file behind the search-path
+     * entry, so stat() cannot identify it. Do this before stat() so a stale
+     * copy of the archive name left in the cwd can never mask an APK update.
+     * Anything else is still a hard stamp failure (memory-only path cache). */
+    if (zipasset::isMountPath(*it)) {
+      uint64_t apkStamp = 0;
+      if (!zipasset::fingerprint(apkStamp)) {
+        ok = false;
+        break;
+      }
+      hash = pathCacheFnv1a(hash, &apkStamp, sizeof(apkStamp));
+      continue;
+    }
+
     if (stat(*it, &st)) {
-      /* docs/12: an APK-asset mount has no real path, so stat() cannot
-       * identify it. Fall back to the APK's own size+mtime; anything else is
+      /* A search-path entry that does not stat (e.g. a mount whose backing
+       * file vanished): fall back to the APK fingerprint. Anything else is
        * still a hard stamp failure (memory-only path cache). */
       uint64_t apkStamp = 0;
       if (!zipasset::fingerprint(apkStamp)) {
@@ -1043,9 +1125,16 @@ static void pathCacheSaveDisk(const std::string &path, uint64_t stamp,
 
   for (BoostHash<std::string, std::string>::const_iterator it = p->pathCache.cbegin();
        ok && it != p->pathCache.cend(); ++it) {
+    /* Check before the uint16 cast: a >65535-byte path would otherwise wrap
+     * to a small length and silently write a truncated entry that the stamp
+     * cannot detect. */
+    if (it->first.size() > PATH_CACHE_MAX_PATH ||
+        it->second.size() > PATH_CACHE_MAX_PATH) {
+      ok = false;
+      break;
+    }
     uint16_t lowerLen = static_cast<uint16_t>(it->first.size());
     uint16_t mixedLen = static_cast<uint16_t>(it->second.size());
-    ok = ok && lowerLen <= PATH_CACHE_MAX_PATH && mixedLen <= PATH_CACHE_MAX_PATH;
     ok = ok && fwrite(&lowerLen, sizeof(lowerLen), 1, f) == 1;
     ok = ok && fwrite(it->first.data(), 1, lowerLen, f) == lowerLen;
     ok = ok && fwrite(&mixedLen, sizeof(mixedLen), 1, f) == 1;
@@ -1233,9 +1322,19 @@ openReadEnumCB(void *d, const char *dirpath, const char *filename) {
 
   std::string fullPath;
   if (usedAlias) {
-    /* Open the raw archive path, under the request's original-case dir. */
-    fullPath = data.origDir.empty() ?
-               std::string(filename) : data.origDir + "/" + filename;
+    /* Open the raw archive path. The candidate is the raw (possibly GBK)
+     * entry name, so the path cache is the only place that also knows the
+     * archive's *directory* spelling: a request like "graphics/Faces/x.png"
+     * must still resolve when the archive stores "Graphics/Faces/x.png". */
+    if (data.pathTrans) {
+      std::string key = *dirpath ? std::string(dirpath) + "/" + filename
+                                 : std::string(filename);
+      if (data.pathTrans->contains(key))
+        fullPath = (*data.pathTrans)[key];
+    }
+    if (fullPath.empty())
+      fullPath = data.origDir.empty() ?
+                 std::string(filename) : data.origDir + "/" + filename;
   } else {
     if (!*dirpath)
       fullPath.assign(filename);

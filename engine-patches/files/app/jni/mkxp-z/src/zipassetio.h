@@ -30,6 +30,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <string>
+
 #include <physfs.h>
 
 #ifdef __ANDROID__
@@ -84,6 +86,25 @@ inline bool mounted()
 	return mountedFlag();
 }
 
+/* Search-path entry name the archive was mounted under ("game.zip"). The
+ * disk path-cache stamp uses it to recognise the virtual mount even when a
+ * stale copy of the same archive name still exists in the cwd. */
+inline std::string &mountNameRef()
+{
+	static std::string name;
+	return name;
+}
+
+inline void setMountName(const char *name)
+{
+	mountNameRef() = name ? name : "";
+}
+
+inline bool isMountPath(const char *path)
+{
+	return path && !mountNameRef().empty() && mountNameRef() == path;
+}
+
 inline void clear()
 {
 	Source &s = source();
@@ -103,7 +124,10 @@ inline bool probe(int fd, int64_t offset, int64_t length)
 	struct stat st;
 	if (fstat(fd, &st) != 0)
 		return false;
-	if ((int64_t) st.st_size < offset + length)
+	/* Subtraction instead of offset+length: a bogus (very large) pair from
+	 * the Java side must not overflow int64 and slip past the bound. */
+	if (offset > (int64_t) st.st_size ||
+	    length > (int64_t) st.st_size - offset)
 		return false;
 
 	unsigned char sig[4];
@@ -175,7 +199,9 @@ inline PHYSFS_sint64 ioRead(PHYSFS_Io *io, void *buf, PHYSFS_uint64 len)
 		PHYSFS_setErrorCode(PHYSFS_ERR_OK);
 		return 0;
 	}
-	if ((int64_t) len > avail)
+	/* Compare in unsigned space: casting a length above INT64_MAX to
+	 * int64 would go negative and bypass the clamp below. */
+	if (len >= (PHYSFS_uint64) avail)
 		len = (PHYSFS_uint64) avail;
 
 	ssize_t got;
@@ -323,6 +349,8 @@ inline bool active() { return false; }
 inline int64_t length() { return 0; }
 inline void markMounted() { }
 inline bool mounted() { return false; }
+inline void setMountName(const char *) { }
+inline bool isMountPath(const char *) { return false; }
 inline bool fingerprint(uint64_t &) { return false; }
 inline PHYSFS_Io *createIo() { return NULL; }
 }
