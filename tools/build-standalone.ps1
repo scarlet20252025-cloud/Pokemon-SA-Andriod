@@ -42,6 +42,10 @@ if (-not $FromUnsigned) {
         if ($LASTEXITCODE -ne 0) { throw 'apply-cover.py failed' }
     }
 
+    Write-Output '[1a] immersive patch (smali + styles, docs/13)'
+    & python "$repo\tools\patch_immersive.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_immersive.py failed' }
+
     if ($BypassOfficial) {
         # Plaintext-script variant: author's verify() rejects plain scripts (sha256 + firstPlainSample).
         # Personal use only: force the isOfficial result to true in MainActivity.onCreate.
@@ -71,17 +75,18 @@ if (-not $FromUnsigned) {
         }
     }
 
+    Write-Output '[2] compile shell classes (javac -> d8)'
+    $cls = "$repo\work\deploy-classes"
+    if (Test-Path $cls) { Remove-Item $cls -Recurse -Force }
+    if (Test-Path $dex) { Remove-Item $dex -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $cls, $dex | Out-Null
+    $srcs = @(
+        "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java",
+        "$repo\app-shell\src\com\saplay\rpgm\PksaImmersive.java",
+        "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java",
+        "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java"
+    )
     if ($Mode -eq 'deploy') {
-        Write-Output '[2] compile DeployActivity (javac -> d8)'
-        $cls = "$repo\work\deploy-classes"
-        if (Test-Path $cls) { Remove-Item $cls -Recurse -Force }
-        if (Test-Path $dex) { Remove-Item $dex -Recurse -Force }
-        New-Item -ItemType Directory -Force -Path $cls, $dex | Out-Null
-        $srcs = @(
-            "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java",
-            "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java",
-            "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java"
-        )
         # inject expected file count so a partial deploy fails loudly
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         # .NET static APIs use PROCESS cwd, not the PS location -> resolve first
@@ -94,12 +99,14 @@ if (-not $FromUnsigned) {
         $jc = $jc -replace 'private static int expectedFiles = -?\d+;', "private static int expectedFiles = $nfiles;"
         [System.IO.File]::WriteAllText($dj, $jc)
         Write-Output "  expectedFiles = $nfiles"
-        & javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ajar -d $cls $srcs 2>&1 | ForEach-Object { "$_" }
-        if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
-        $classFiles = Get-ChildItem $cls -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-        & "$bt\d8.bat" --release --lib $ajar --output $dex $classFiles 2>&1 | ForEach-Object { "$_" }
-        if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
+    }
+    & javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ajar -d $cls $srcs 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
+    $classFiles = Get-ChildItem $cls -Recurse -Filter *.class | ForEach-Object { $_.FullName }
+    & "$bt\d8.bat" --release --lib $ajar --output $dex $classFiles 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
+    if ($Mode -eq 'deploy') {
         Write-Output '[3] embed game.zip into assets (no-compress)'
         New-Item -ItemType Directory -Force -Path "$work\assets" | Out-Null
         $dst = "$work\assets\game.zip"
@@ -130,13 +137,17 @@ if (-not $FromUnsigned) {
     if ($LASTEXITCODE -ne 0) { throw 'apktool build failed' }
 }
 
-if ($Mode -eq 'deploy') {
-    Write-Output '[5b] inject classes2.dex (DeployActivity) via JDK jar rewrite'
+Write-Output '[5b] inject classes2.dex (shell classes) via JDK jar rewrite'
+if (Test-Path "$dex\classes.dex") {
     # .NET Update mode and python append both corrupt this large zip for zipalign;
     # jar --update rewrites the whole archive with a single consistent writer.
     Copy-Item "$dex\classes.dex" "$dex\classes2.dex" -Force
     & jar --update --file $unsigned -C $dex classes2.dex
     if ($LASTEXITCODE -ne 0) { throw 'dex inject failed' }
+} elseif ($FromUnsigned) {
+    Write-Output '  WARNING: no work\deploy-dex\classes.dex; reusing the dex already inside the unsigned APK'
+} else {
+    throw 'classes2.dex missing: PksaImmersive would be absent at runtime'
 }
 
 if ($ExtraLibDir -ne '') {

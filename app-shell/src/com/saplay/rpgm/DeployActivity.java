@@ -60,6 +60,14 @@ public class DeployActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // The deploy screen is part of the game shell: keep the status bar hidden
+        // here too, so the DeployActivity -> MainActivity handover never has a
+        // visible bar to re-show (docs/13).
+        try {
+            PksaImmersive.apply(this);
+        } catch (Throwable t) {
+            Log.w(TAG, "immersive setup failed", t);
+        }
         final File target = new File(getFilesDir(), "game");
         final File zip = new File(getFilesDir(), ZIP_NAME);
         File marker = new File(target, MARKER);
@@ -162,6 +170,8 @@ public class DeployActivity extends Activity {
 
     /** Copy assets/game.zip to files/game.zip (no decompression). */
     private void copyAssetZip(File dst) throws Exception {
+        final long __copyT0 = android.os.SystemClock.elapsedRealtime();
+        android.util.Log.e("PKSA-Deploy", "COPY start");
         File tmp = new File(dst.getPath() + ".part");
         if (tmp.exists()) {
             tmp.delete();
@@ -169,48 +179,71 @@ public class DeployActivity extends Activity {
         android.content.res.AssetFileDescriptor afd = getAssets().openFd(ASSET_ZIP);
         long size = afd.getLength();
         long startOff = afd.getStartOffset();
-        java.io.FileInputStream fis = new java.io.FileInputStream(afd.getFileDescriptor());
-        try {
-            java.nio.channels.FileChannel src = fis.getChannel();
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
+        boolean ok = false;
+        if (size > 0) {
+            java.io.FileInputStream fis = new java.io.FileInputStream(afd.getFileDescriptor());
             try {
-                java.nio.channels.FileChannel out = fos.getChannel();
-                long total = 0;
-                int lastPct = -5;
-                while (size > 0 && total < size) {
-                    long n = src.transferTo(startOff + total, size - total, out);
-                    if (n <= 0) {
-                        break;
-                    }
-                    total += n;
-                    int pct = (int) Math.min(99, total * 100 / size);
-                    if (pct >= lastPct + 5) {
-                        lastPct = pct;
-                        final int shown = pct;
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (dialog != null) {
-                                    dialog.setMessage("正在复制游戏数据 " + shown + "%…");
+                java.nio.channels.FileChannel src = fis.getChannel();
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
+                try {
+                    java.nio.channels.FileChannel out = fos.getChannel();
+                    long total = 0;
+                    int lastPct = -5;
+                    while (total < size) {
+                        long n = src.transferTo(startOff + total, size - total, out);
+                        if (n <= 0) {
+                            break;
+                        }
+                        total += n;
+                        int pct = (int) Math.min(99, total * 100 / size);
+                        if (pct >= lastPct + 5) {
+                            lastPct = pct;
+                            final int shown = pct;
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (dialog != null) {
+                                        dialog.setMessage("正在复制游戏数据 " + shown + "%…");
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
+                } finally {
+                    fos.close();
                 }
-                // No fsync here: the copy itself is fast (sendfile); an explicit
-                // force() blocks on 1 GB of writeback and made the dialog sit at 99%.
-                // A truncated copy is detected by the length check below (and next launch).
             } finally {
-                fos.close();
+                fis.close();
             }
-        } finally {
-            fis.close();
-            afd.close();
+            ok = (tmp.length() == size);
         }
-        long expected = size;
-        if (expected > 0 && tmp.length() != expected) {
-            throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + expected);
+        if (!ok) {
+            // Fallback: plain stream copy (some devices return a short transferTo).
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+            java.io.InputStream in = getAssets().open(ASSET_ZIP);
+            try {
+                java.io.FileOutputStream os = new java.io.FileOutputStream(tmp);
+                try {
+                    byte[] buf = new byte[4 * 1024 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        os.write(buf, 0, n);
+                    }
+                } finally {
+                    os.close();
+                }
+            } finally {
+                in.close();
+            }
         }
+        afd.close();
+        if (size > 0 && tmp.length() != size) {
+            throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + size);
+        }
+        android.util.Log.e("PKSA-Deploy", "COPY done " + tmp.length() + " bytes in "
+                + (android.os.SystemClock.elapsedRealtime() - __copyT0) + " ms");
     }
 
     private void extractBootstrap(File target) throws Exception {
@@ -321,6 +354,8 @@ public class DeployActivity extends Activity {
 
     /** Legacy full extraction (fallback path only). */
     private void extract(File target) throws Exception {
+        final long __extT0 = android.os.SystemClock.elapsedRealtime();
+        android.util.Log.e("PKSA-Deploy", "EXTRACT start");
         if (!target.exists() && !target.mkdirs()) {
             throw new IllegalStateException("mkdir failed: " + target);
         }
@@ -417,7 +452,16 @@ public class DeployActivity extends Activity {
         // added before the zip, so they shadow archive entries.
         applyOverrides(target);
         GameLibrary.setGamePath(this, gamePath.getAbsolutePath());
-        startActivity(new Intent(this, MainActivity.class));
+        // No window animation between the two activities: the launch transition
+        // is what makes Android 11 re-show the status bar on a cold start (docs/13).
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        startActivity(intent);
+        try {
+            overridePendingTransition(0, 0);
+        } catch (Throwable ignore) {
+            // best effort; never block the launch on a transition tweak
+        }
         finish();
     }
 
