@@ -46,7 +46,9 @@
 #include <unistd.h>
 #include <vector>
 
-#ifdef __APPLE__
+/* GBK->UTF-8 aliasing for zip mounts (see below). libiconv is already a
+ * static dependency of this module (util/encoding.h uses it on every host). */
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__linux__)
 #include <iconv.h>
 #endif
 
@@ -293,10 +295,168 @@ static void initReadOps(PHYSFS_File *handle, SDL_RWops &ops, bool freeOnClose) {
 
 static void strTolower(std::string &str) {
   for (size_t i = 0; i < str.size(); ++i)
-    str[i] = tolower(str[i]);
+    str[i] = tolower(static_cast<unsigned char>(str[i]));
 }
 
 const Uint32 SDL_RWOPS_PHYSFS = SDL_RWOPS_UNKNOWN + 10;
+
+/* ---- Zip-mount GBK name aliasing (SA drop-in overlay) ----
+ *
+ * The author's game.zip stores non-ASCII entry names as GBK bytes without
+ * the ZIP UTF-8 flag (docs/04). PHYSFS treats archive names as opaque bytes,
+ * while the game scripts and data are UTF-8 (verified on Data/Scripts.rxdata:
+ * the literal "宝可梦" appears 307 times as UTF-8 and 0 times as GBK). A
+ * request such as "Graphics/Faces/坂木.png" therefore never matches the raw
+ * GBK entry of the same logical name.
+ *
+ * The fallbacks below only run after the normal PhysFS lookup failed, and
+ * only for names containing non-ASCII bytes: enumerate the parent directory,
+ * compare the request against each entry name both as raw bytes and as a
+ * GBK->UTF-8 decode, and hand the raw entry name back for opening. ASCII
+ * names (99.9% of the tree) keep the fast path and never enumerate.
+ */
+static bool fsHasNonAscii(const std::string &s)
+{
+	for (size_t i = 0; i < s.size(); ++i)
+		if (static_cast<unsigned char>(s[i]) >= 0x80)
+			return true;
+	return false;
+}
+
+/* Decode one name from GBK (CP936). Returns false when libiconv is missing
+ * or the bytes are not valid GBK; callers then simply keep the raw name. */
+static bool fsGbkToUtf8(const char *in, std::string &out)
+{
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__linux__)
+	iconv_t cd = iconv_open("UTF-8", "GBK");
+	if (cd == (iconv_t)-1)
+		cd = iconv_open("UTF-8", "CP936");
+	if (cd == (iconv_t)-1)
+		return false;
+
+	size_t inLen = strlen(in);
+	size_t outCap = inLen * 4 + 16;
+	out.assign(outCap, '\0');
+
+	char *inPtr = const_cast<char *>(in);
+	char *outPtr = &out[0];
+	size_t inLeft = inLen;
+	size_t outLeft = outCap;
+
+	size_t rc = iconv(cd, &inPtr, &inLeft, &outPtr, &outLeft);
+	iconv_close(cd);
+
+	if (rc == (size_t)-1 || inLeft != 0)
+		return false;
+
+	out.resize(outCap - outLeft);
+	return true;
+#else
+	(void)in;
+	(void)out;
+	return false;
+#endif
+}
+
+/* Compare the entry directory against a (possibly UTF-8) request and return
+ * the UTF-8 spelling that matched. `want` is the caller's basename (already
+ * lower case when the path cache is active); `wantN` is the byte prefix to
+ * compare, matching upstream's extension-supplementing logic. */
+static bool fsMatchEntryName(const char *raw, const char *want, size_t wantN,
+                             bool foldCase, bool allowAlias,
+                             std::string &matched, bool &usedAlias)
+{
+	std::string cand(raw);
+	if (foldCase)
+		strTolower(cand);
+
+	if (cand.size() >= wantN && !strncmp(cand.c_str(), want, wantN)) {
+		char last = (wantN < cand.size()) ? cand[wantN] : '\0';
+		if (last == '.' || last == '\0') {
+			matched = cand;
+			usedAlias = false;
+			return true;
+		}
+	}
+
+	if (!allowAlias || !fsHasNonAscii(raw))
+		return false;
+
+	std::string decoded;
+	if (!fsGbkToUtf8(raw, decoded))
+		return false;
+	if (foldCase)
+		strTolower(decoded);
+
+	if (decoded.size() < wantN || strncmp(decoded.c_str(), want, wantN))
+		return false;
+
+	char last = (wantN < decoded.size()) ? decoded[wantN] : '\0';
+	if (last != '.' && last != '\0')
+		return false;
+
+	matched = decoded;
+	usedAlias = true;
+	return true;
+}
+
+struct AliasEnumData
+{
+	const std::string *wantLower;
+	std::string rawName;
+};
+
+static PHYSFS_EnumerateCallbackResult aliasEnumCB(void *d, const char *,
+                                                  const char *fname)
+{
+	AliasEnumData &data = *static_cast<AliasEnumData *>(d);
+
+	std::string cand(fname);
+	strTolower(cand);
+	if (cand == *data.wantLower) {
+		data.rawName = fname;
+		return PHYSFS_ENUM_STOP;
+	}
+
+	std::string decoded;
+	if (fsGbkToUtf8(fname, decoded)) {
+		strTolower(decoded);
+		if (decoded == *data.wantLower) {
+			data.rawName = fname;
+			return PHYSFS_ENUM_STOP;
+		}
+	}
+
+	return PHYSFS_ENUM_OK;
+}
+
+/* Resolve a UTF-8 request to the raw (GBK) archive path. Only used after a
+ * normal PhysFS open/exists failed and only for non-ASCII basenames. */
+static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
+{
+	size_t slash = normPath.find_last_of('/');
+	std::string dir = (slash == std::string::npos) ?
+	                  std::string() : normPath.substr(0, slash);
+	std::string base = (slash == std::string::npos) ?
+	                   normPath : normPath.substr(slash + 1);
+
+	if (base.empty() || !fsHasNonAscii(base))
+		return false;
+
+	std::string wantLower(base);
+	strTolower(wantLower);
+
+	AliasEnumData data;
+	data.wantLower = &wantLower;
+
+	if (!PHYSFS_enumerate(dir.c_str(), aliasEnumCB, &data))
+		return false;
+	if (data.rawName.empty())
+		return false;
+
+	rawOut = dir.empty() ? data.rawName : dir + "/" + data.rawName;
+	return true;
+}
 
 struct FileSystemPrivate {
   /* Maps: lower case full filepath,
@@ -314,6 +474,11 @@ struct FileSystemPrivate {
   bool diskCacheEnabled;
   bool symlinksAllowed;
   std::string diskCachePath;
+
+  /* Zip-mount GBK name aliasing (SA drop-in overlay). Off unless the game
+   * folder was mounted as an archive, so extracted-directory behavior is
+   * byte-for-byte the upstream one. */
+  bool utf8Aliases;
 };
 
 static void throwPhysfsError(const char *desc) {
@@ -356,6 +521,7 @@ FileSystem::FileSystem(const char *argv0, bool allowSymlinks)
 	p->havePathCache = false;
 	p->diskCacheEnabled = false;
 	p->symlinksAllowed = allowSymlinks;
+	p->utf8Aliases = false;
 
 	if (allowSymlinks)
 		PHYSFS_permitSymbolicLinks(1);
@@ -396,6 +562,10 @@ void FileSystem::removePath(const char *path, bool reload) {
     }
     
     if (reload) reloadPathCache();
+}
+
+void FileSystem::setUtf8Aliases(bool enable) {
+    p->utf8Aliases = enable;
 }
 
 struct CacheEnumData {
@@ -945,6 +1115,14 @@ struct OpenReadEnumData {
   const char *filename;
   size_t filenameN;
 
+  /* Original-case directory of the request. PhysFS is case sensitive and
+   * the path cache lowercases the request; aliased (GBK) entries are opened
+   * by their raw archive path, so the directory may not be lowercased. */
+  std::string origDir;
+
+  /* Enable GBK->UTF-8 entry-name fallback (zip mounts only). */
+  bool utf8Aliases;
+
   /* Optional hash to translate full filepaths
    * (used with path cache) */
   BoostHash<std::string, std::string> *pathTrans;
@@ -961,43 +1139,52 @@ struct OpenReadEnumData {
                    size_t filenameN,
                    BoostHash<std::string, std::string> *pathTrans)
       : handler(handler), filename(filename), filenameN(filenameN),
-        pathTrans(pathTrans), matchCount(0), stopSearching(false),
-        physfsError(0) {}
+        utf8Aliases(false), pathTrans(pathTrans), matchCount(0),
+        stopSearching(false), physfsError(0) {}
 };
 
 static PHYSFS_EnumerateCallbackResult
 openReadEnumCB(void *d, const char *dirpath, const char *filename) {
   OpenReadEnumData &data = *static_cast<OpenReadEnumData *>(d);
-  char buffer[512];
-  const char *fullPath;
 
   if (data.stopSearching)
     return PHYSFS_ENUM_STOP;
 
-  /* If there's not even a partial match, continue searching */
-  if (strncmp(filename, data.filename, data.filenameN) != 0)
+  /* Match the request against this entry name. When the archive stores the
+   * name as GBK bytes, also try its GBK->UTF-8 spelling. */
+  std::string matched;
+  bool usedAlias = false;
+  if (!fsMatchEntryName(filename, data.filename, data.filenameN,
+                        data.pathTrans != 0, data.utf8Aliases,
+                        matched, usedAlias))
     return PHYSFS_ENUM_OK;
 
-  if (!*dirpath) {
-    fullPath = filename;
+  std::string fullPath;
+  if (usedAlias) {
+    /* Open the raw archive path, under the request's original-case dir. */
+    fullPath = data.origDir.empty() ?
+               std::string(filename) : data.origDir + "/" + filename;
   } else {
-    snprintf(buffer, sizeof(buffer), "%s/%s", dirpath, filename);
-    fullPath = buffer;
+    if (!*dirpath)
+      fullPath.assign(filename);
+    else
+      fullPath = std::string(dirpath) + "/" + filename;
+
+    /* If the path cache is active, translate from lower case
+     * to mixed case path */
+    if (data.pathTrans)
+      fullPath = (*data.pathTrans)[fullPath];
   }
 
-  char last = filename[data.filenameN];
-  /* If fname matches up to a following '.' (meaning the rest is part
-   * of the extension), or up to a following '\0' (full match), we've
-   * found our file */
-  if (last != '.' && last != '\0')
-    return PHYSFS_ENUM_OK;
+  PHYSFS_File *phys = PHYSFS_openRead(fullPath.c_str());
 
-  /* If the path cache is active, translate from lower case
-   * to mixed case path */
-  if (data.pathTrans)
-    fullPath = (*data.pathTrans)[fullPath].c_str();
-
-  PHYSFS_File *phys = PHYSFS_openRead(fullPath);
+  if (!phys && usedAlias) {
+    /* Original-case dir may differ from the archive's spelling; retry via a
+     * fresh alias resolution (basename-only, same directory). */
+    std::string raw;
+    if (fsResolveUtf8Alias(fullPath, raw))
+      phys = PHYSFS_openRead(raw.c_str());
+  }
 
   if (!phys) {
     /* Failing to open this file here means there must
@@ -1010,7 +1197,7 @@ openReadEnumCB(void *d, const char *dirpath, const char *filename) {
   }
   initReadOps(phys, data.ops, false);
 
-  const char *ext = findExt(filename);
+  const char *ext = findExt(matched.c_str());
 
   if (data.handler.tryRead(data.ops, ext))
     data.stopSearching = true;
@@ -1021,6 +1208,16 @@ openReadEnumCB(void *d, const char *dirpath, const char *filename) {
 
 void FileSystem::openRead(OpenHandler &handler, const char *filename) {
   std::string filename_nm = normalize(filename, false, false);
+
+  /* Keep the request's original-case directory for the GBK alias path:
+   * PhysFS is case sensitive and the path cache lowercases `buffer` below. */
+  std::string origDir;
+  {
+    size_t slash = filename_nm.find_last_of('/');
+    if (slash != std::string::npos)
+      origDir = filename_nm.substr(0, slash);
+  }
+
   char buffer[512];
   size_t len = strcpySafe(buffer, filename_nm.c_str(), sizeof(buffer), -1);
   char *delim;
@@ -1062,6 +1259,8 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
   }
   OpenReadEnumData data(handler, file, fileN,
                         p->havePathCache ? &p->pathCache : 0);
+  data.origDir = origDir;
+  data.utf8Aliases = p->utf8Aliases;
 
   if (p->havePathCache) {
     /* Get the list of files contained in this directory
@@ -1088,7 +1287,14 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
 void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
                              bool freeOnClose) {
 
-  PHYSFS_File *handle = PHYSFS_openRead(normalize(filename, 0, 0).c_str());
+  std::string norm = normalize(filename, 0, 0);
+  PHYSFS_File *handle = PHYSFS_openRead(norm.c_str());
+
+  if (!handle && p->utf8Aliases) {
+    std::string raw;
+    if (fsResolveUtf8Alias(norm, raw))
+      handle = PHYSFS_openRead(raw.c_str());
+  }
 
   if (!handle)
     throw Exception(Exception::NoFileError, "%s", filename);
@@ -1103,7 +1309,18 @@ std::string FileSystem::normalize(const char *pathname, bool preferred,
 }
 
 bool FileSystem::exists(const char *filename) {
-  return PHYSFS_exists(normalize(filename, false, false).c_str());
+  std::string norm = normalize(filename, false, false);
+  if (PHYSFS_exists(norm.c_str()))
+    return true;
+
+  if (!p->utf8Aliases)
+    return false;
+
+  std::string raw;
+  if (!fsResolveUtf8Alias(norm, raw))
+    return false;
+
+  return PHYSFS_exists(raw.c_str()) != 0;
 }
 
 const char *FileSystem::desensitize(const char *filename) {

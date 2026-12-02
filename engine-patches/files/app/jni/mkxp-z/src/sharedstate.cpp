@@ -145,6 +145,9 @@ struct SharedStatePrivate
 		if (gameFolderIsArchive) {
 			fileSystem.addPath(".");
 			fileSystem.addPath(config.gameFolder.c_str());
+			/* Zip entries are GBK-named in the author's package; enable the
+			 * UTF-8 request alias fallback only in this mode (docs/11). */
+			fileSystem.setUtf8Aliases(true);
 		} else {
 			fileSystem.addPath(".");
 		}

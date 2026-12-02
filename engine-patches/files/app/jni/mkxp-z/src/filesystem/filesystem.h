@@ -42,6 +42,11 @@ public:
 	void addPath(const char *path, const char *mountpoint = 0, bool reload = false);
     void removePath(const char *path, bool reload = false);
 
+    /* Enable/disable the GBK->UTF-8 entry-name fallback used when the game
+     * folder is a mounted zip (SA drop-in overlay, docs/11). Off by default
+     * so extracted-directory behavior stays upstream-identical. */
+    void setUtf8Aliases(bool enable);
+
 	/* Call these after the last 'addPath()'.
 	 * diskCache: persist the case-fold map to the game dir's parent
 	 * and reload it on later launches (SA drop-in overlay). */
