@@ -30,6 +30,14 @@ def read_entry(zf, name):
         return None
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def check_apk(path):
     try:
         zf = zipfile.ZipFile(path)
@@ -45,7 +53,7 @@ def check_apk(path):
     engine_io = bool(so) and all(m in so for m in ENGINE_MARKS)
 
     print(f"APK   {path}")
-    print(f"  sha256 {hashlib.sha256(open(path, 'rb').read()).hexdigest()}")
+    print(f"  sha256 {sha256_file(path)}")
     if so is None:
         problems.append(f"missing {LIB}")
         print(f"  engine <missing {LIB}>")
