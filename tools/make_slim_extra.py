@@ -64,8 +64,16 @@ def subset_ttf(data):
     return data, 0
 
 
+class GZipInfo(zipfile.ZipInfo):
+    def _encodeFilenameFlags(self):
+        try:
+            return self.filename.encode("gbk"), self.flag_bits & ~0x800
+        except UnicodeEncodeError:
+            return self.filename.encode("utf-8"), self.flag_bits | 0x800
+
+
 def main():
-    zin = zipfile.ZipFile(SRC)
+    zin = zipfile.ZipFile(SRC, metadata_encoding="gbk")
     infos = [i for i in zin.infolist() if not i.is_dir()]
     tasks = []
     ttf = []
@@ -94,7 +102,7 @@ def main():
             data = results.get(i.filename)
             if data is None:
                 data = zin.read(i)
-            ni = zipfile.ZipInfo(i.filename, date_time=i.date_time)
+            ni = GZipInfo(i.filename, date_time=i.date_time)
             ni.compress_type = zipfile.ZIP_DEFLATED
             ni.external_attr = i.external_attr
             zo.writestr(ni, data)

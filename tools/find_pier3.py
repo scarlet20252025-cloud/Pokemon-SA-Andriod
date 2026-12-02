@@ -12,10 +12,11 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def parse_table(buf):
-    i = buf.find(b"Table")
+    # user-marshalled Table: 'u' ':' len(10) 'Table' 02 1c 07 <dims...>
+    i = buf.find(b"u:\nTable")
     if i < 0:
         return None
-    p = i + 5
+    p = i + 8
     if buf[p:p + 3] != b"\x02\x1c\x07":
         return None
     p += 3
@@ -25,9 +26,9 @@ def parse_table(buf):
     p += 4
     if ndims not in (2, 3) or w <= 0 or h <= 0 or d <= 0:
         return None
-    if w * h * d * 2 != nbytes or p + nbytes > len(buf):
+    if w * h * d != nbytes or p + nbytes * 2 > len(buf):
         return None
-    return w, h, d, p, nbytes
+    return w, h, d, p, nbytes * 2
 
 
 def main():

@@ -9,6 +9,9 @@ param(
 )
 $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
 $root = 'E:\Games\Pokemon-SA-Andriod'
+# Start-Job runs in a different cwd (PS 5.1) -> resolve Apk to an absolute path first.
+if (-not [System.IO.Path]::IsPathRooted($Apk)) { $Apk = Join-Path $root $Apk }
+if (-not (Test-Path $Apk)) { throw "APK not found: $Apk" }
 & $adb -s $Serial uninstall com.saplay.rpgm | Out-Null
 $ij = Start-Job -ScriptBlock {
     param($a, $s, $p) & $a -s $s install -r $p

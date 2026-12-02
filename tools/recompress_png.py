@@ -35,8 +35,18 @@ def work(args):
         return name, data, 0
 
 
+class GZipInfo(zipfile.ZipInfo):
+    """Preserve GBK-no-flag names (DeployActivity decodes GBK); reading the
+    input with metadata_encoding='gbk' yields correct unicode, re-encode GBK."""
+    def _encodeFilenameFlags(self):
+        try:
+            return self.filename.encode("gbk"), self.flag_bits & ~0x800
+        except UnicodeEncodeError:
+            return self.filename.encode("utf-8"), self.flag_bits | 0x800
+
+
 def main():
-    zin = zipfile.ZipFile(SRC)
+    zin = zipfile.ZipFile(SRC, metadata_encoding="gbk")
     infos = [i for i in zin.infolist() if not i.is_dir()]
     pngs = [i for i in infos if i.filename.lower().endswith(".png")]
     tasks = [(i.filename, zin.read(i)) for i in pngs]
@@ -55,7 +65,7 @@ def main():
             data = results.get(i.filename)
             if data is None:
                 data = zin.read(i)
-            ni = zipfile.ZipInfo(i.filename, date_time=i.date_time)
+            ni = GZipInfo(i.filename, date_time=i.date_time)
             ni.compress_type = zipfile.ZIP_DEFLATED
             ni.external_attr = i.external_attr
             ni.flag_bits = i.flag_bits

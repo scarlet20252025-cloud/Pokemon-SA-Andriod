@@ -37,7 +37,7 @@ public class DeployActivity extends Activity {
     private ProgressDialog dialog;
     private volatile int deployedFiles = 0;
     // set by build-standalone.ps1 from the zip central directory; -1 = unchecked
-    private static int expectedFiles = 46290;
+    private static int expectedFiles = 46291;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -195,9 +195,29 @@ public class DeployActivity extends Activity {
                 }
             }
         }, "pksa-save-backup").start();
+        applyOverrides(target);
         GameLibrary.setGamePath(this, target.getAbsolutePath());
         startActivity(new Intent(this, MainActivity.class));
         finish();
+    }
+
+    /**
+     * Dev hook: copy /sdcard/PKSA-dev/overrides/** over the deployed game dir.
+     * Lets a single map/asset file be swapped by "adb push + relaunch" instead
+     * of rebuilding and reinstalling the whole ~1.2 GB APK each iteration.
+     */
+    private static void applyOverrides(File target) {
+        File src = new File(android.os.Environment.getExternalStorageDirectory(),
+                "PKSA-dev/overrides");
+        if (!src.isDirectory()) {
+            return;
+        }
+        try {
+            copyTree(src, target);
+            Log.i(TAG, "overrides applied from " + src);
+        } catch (Exception e) {
+            Log.w(TAG, "overrides failed: " + e);
+        }
     }
 
     private static void cleanTarget(File target) {

@@ -18,7 +18,7 @@
   | `PKSA-deploy.apk` | SAplay 原版 | 加密·内嵌 | 有 | 保护原样（MuMu 标题✔） |
   | `PKSA-deploy-plain.apk` | SAplay 原版 | **全量明文**·内嵌 | 有 | **日常推荐**：真机真标题✔、热启动 22.8–23.9s、新封面✔ |
   | `PKSA-deploy-plain-b9.apk` | 自编 -O2 mkxp-z + fork API + pathCache v2 + **窗口几何修复** | 全量明文·内嵌 | 有 | **B 线正式包**：真机首启居中✔、热启动 23.1/23.4s |
-  | `PKSA-deploy-slim-final.apk`（nowebp2） | b9 引擎 | **slim 明文·保留 PNG·GBK 名字正确**（删无用+OGG降码率） | 有 | **体积首选**：1250.3MB（−32%）、真机标题✔居中✔、NPC✔、57.1/59.0fps（docs/09） |
+  | `PKSA-deploy-slim-final.apk`（nowebp4） | b9 引擎 | **slim 明文·保留 PNG·GBK 名字正确**（删无用+PNG无损再压+OGG/OGV降码率） | 有 | **体积首选**：1031.9MB（−44%）、真机标题✔NPC✔、走路58fps、存档自动备份✔（docs/09） |
   | ~~slim-webp（1048MB）~~ | b9+webp SDL2_image | slim·PNG→WebP | 有 | **作废**：Ruby 层 `File.exist?`/`Dir.glob("*.png")` 认不到 `.webp` → 标题黑屏；`IMG_INIT_WEBP` 仅必要非充分（docs/09） |
   | ~~b/b2/b3/b4/b5~~ | — | 半明文/缺 fork API | — | **作废**： Marshal 崩溃或鼠标 API 缺口（docs/04、06） |
   | ~~b6/b7/b8~~ | 上游引擎 | 全量明文 | 有 | **作废**：首启渲染区左下（resize_screen 缩 EGL surface；be160d8 修复见 b9） |
