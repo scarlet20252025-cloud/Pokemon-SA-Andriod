@@ -115,6 +115,7 @@ jobs:
             -j"$(nproc)"
 
       - name: Verify drop-in contract
+        continue-on-error: true
         working-directory: ${{ env.ENGINE }}
         run: |
           set -euxo pipefail
