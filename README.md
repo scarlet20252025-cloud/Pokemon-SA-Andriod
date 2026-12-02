@@ -58,3 +58,12 @@
 - `.github/workflows/` engine.yml（自编引擎+符号门禁）、fluidsynth.yml（MIDI 库+SONAME/依赖门禁）
 - `vendor/saplay-exports/` SAplay 库存库导出名列表（符号门禁基线；作者二进制不入库）
 - `work/` 本地产物（APK/明文/密钥/CI 下载），gitignore
+
+## 审计结论与最终可用包（2026-12-03 05:0x）
+
+- **可用包**：`work/PKSA-final-oldeng.apk`（vc10368 壳 + 引擎 `403682b` + 无 compat + 免复制 + 全屏 + skipintro + extguard），
+  真机验证：冷启动全屏、标题正常、按确认进存档菜单（`work/shots/final-oldeng.png`）。
+- **已知问题（已定位，未修完）**：
+  1) 引擎 `134101f` 的 `fsResolveDirAlias` 目录别名解析会破坏输入/场景判定 → 暂用 `403682b`；
+  2) `tools/pksa_android_compat.rb` 的 `File.exist?`/`Dir.glob` 覆盖会破坏标题交互 → 默认不加载（已从 zip 移除）。
+- **审计文档**：docs/14（引擎 25 项，P0 GIF 崩溃等已修）、docs/15（壳/打包 38 项，含触摸/输入定位全过程）、docs/16（脚本 22 项）。
