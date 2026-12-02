@@ -133,7 +133,21 @@ struct SharedStatePrivate
 			fclose(tmp);
 		}
 
-		fileSystem.addPath(".");
+		/* SA drop-in zip mount (docs/11): when GAME_PATH was an archive,
+		 * config.gameFolder holds the zip path. Mount the writable cwd first
+		 * (bootstrap Game.ini/mkxp.json, saves and dev overrides win) and the
+		 * archive second (lowest priority). A normal directory game keeps the
+		 * original single-mount behavior. */
+		const bool gameFolderIsArchive =
+			!config.gameFolder.empty() &&
+			mkxp_fs::fileExists(config.gameFolder.c_str());
+
+		if (gameFolderIsArchive) {
+			fileSystem.addPath(".");
+			fileSystem.addPath(config.gameFolder.c_str());
+		} else {
+			fileSystem.addPath(".");
+		}
 
 		for (size_t i = 0; i < config.rtps.size(); ++i)
 			fileSystem.addPath(config.rtps[i].c_str());

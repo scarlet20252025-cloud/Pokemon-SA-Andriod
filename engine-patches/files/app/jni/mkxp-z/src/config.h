@@ -73,6 +73,12 @@ struct Config {
     bool allowSymlinks;
     bool pathCache;
     bool pathCacheDisk;
+
+    /* SA drop-in: GAME_PATH may point at a .zip. PhysFS mounts it read-only
+     * and the real cwd (Game.ini/mkxp.json, saves, dev overrides) keeps
+     * writable. Off by default so an extracted game folder behaves exactly
+     * as before (docs/11). */
+    bool zipMount;
     
     std::string dataPathOrg;
     std::string dataPathApp;

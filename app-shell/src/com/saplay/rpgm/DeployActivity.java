@@ -8,16 +8,31 @@ import android.util.Log;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.Charset;
+import java.util.Enumeration;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 /**
- * PKSA standalone launcher: deploys assets/game.zip into app-private storage
- * on first run (no storage permission needed), then hands off to the
- * unmodified SAplay MainActivity (which keeps the author's engine + POKE-PROTECT).
+ * PKSA standalone launcher.
+ *
+ * Two deploy modes, chosen at first run:
+ *
+ *  - zip mount (default, docs/11): copy assets/game.zip to files/game.zip and
+ *    let mkxp-z mount it through PhysFS. Only the handful of root-level
+ *    bootstrap files (Game.ini, mkxp.json, preload *.rb, soundfont) are
+ *    extracted for the engine's real-filesystem config/preload reads, and
+ *    "zipMount": true is injected into mkxp.json. Saves, screenshots and
+ *    /sdcard/PKSA-dev overrides keep writing into files/game (the cwd).
+ *
+ *  - full extract (fallback, and what older APKs did): if the copy or the
+ *    archive sanity check fails, extract all ~46k entries as before. The
+ *    engine then sees a plain directory and behaves exactly like upstream.
  *
  * Injected as smali_classes2 via javac -> d8 -> baksmali. Personal use only.
  */
@@ -33,7 +48,10 @@ public class DeployActivity extends Activity {
     }
     private static final String TAG = "PKSA-Deploy";
     private static final String ASSET_ZIP = "game.zip";
+    private static final String ZIP_NAME = "game.zip";
     private static final String MARKER = ".pksa_deploy_version";
+    /** Docs/11 rollback switch: false = always full-extract (old behavior). */
+    private static final boolean ZIP_MOUNT = true;
     private ProgressDialog dialog;
     private volatile int deployedFiles = 0;
     // set by build-standalone.ps1 from the zip central directory; -1 = unchecked
@@ -43,6 +61,7 @@ public class DeployActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         final File target = new File(getFilesDir(), "game");
+        final File zip = new File(getFilesDir(), ZIP_NAME);
         File marker = new File(target, MARKER);
         File scripts = new File(target, "Data/Scripts.rxdata");
         int vc = 1;
@@ -50,9 +69,21 @@ public class DeployActivity extends Activity {
             vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
         } catch (Exception ignored) {
         }
-        if (scripts.exists() && marker.exists() && readMarker(marker) == vc) {
-            launch(target);
-            return;
+        if (marker.exists() && readMarker(marker) == vc) {
+            // Zip-mount deploy: require the copied archive to still match the
+            // APK asset (a truncated copy must not silently become game data).
+            if (ZIP_MOUNT && zip.isFile()) {
+                long assetLen = assetZipLength();
+                if (assetLen <= 0 || zip.length() == assetLen) {
+                    launch(zip);
+                    return;
+                }
+            }
+            // Legacy extracted deploy (scripts on disk) keeps the old path.
+            if (scripts.exists()) {
+                launch(target);
+                return;
+            }
         }
         dialog = new ProgressDialog(this);
         dialog.setProgressStyle(ProgressDialog.STYLE_SPINNER);
@@ -66,7 +97,7 @@ public class DeployActivity extends Activity {
         } catch (Exception ignore) {
             // compressed asset or missing fd: keep generic hint
         }
-        dialog.setMessage("首次启动需部署" + sizeHint + " 数据，请保持前台等待…");
+        dialog.setMessage("首次启动需部署" + sizeHint + " 数据（复制 zip，无需解压），请保持前台等待…");
         dialog.setCancelable(false);
         dialog.show();
         final int fvc = vc;
@@ -75,17 +106,42 @@ public class DeployActivity extends Activity {
             public void run() {
                 try {
                     // Re-deploy must start clean: leftover files from an older
-                    // package (e.g. .webp or mojibake names) otherwise shadow the
-                    // new assets via basename matching and corrupt rendering.
+                    // package otherwise shadow the zip via the "." mount.
                     // Preserve player saves (存档 / Save).
                     cleanTarget(target);
-                    extract(target);
-                    writeMarker(marker, fvc);
+                    File gamePath = target;
+                    if (ZIP_MOUNT) {
+                        try {
+                            copyAssetZip(zip);
+                            extractBootstrap(target);
+                            enableZipMount(target);
+                            verifyZip(zip);
+                            gamePath = zip;
+                            Log.i(TAG, "zip ready: " + zip + " (" + zip.length() + " bytes)");
+                        } catch (Exception zipErr) {
+                            // Disk full / truncated copy / damaged central dir: fall
+                            // back to the proven full extraction (slow but identical
+                            // to the pre-zip behavior).
+                            Log.w(TAG, "zip deploy failed, falling back to full extract", zipErr);
+                            zip.delete();
+                            new File(zip.getPath() + ".part").delete();
+                            cleanTarget(target);
+                            extract(target);
+                            gamePath = target;
+                        }
+                    } else {
+                        // Rollback switch: drop any stale zip copy, then extract.
+                        zip.delete();
+                        new File(zip.getPath() + ".part").delete();
+                        extract(target);
+                    }
+                    writeMarker(new File(target, MARKER), fvc);
+                    final File launchPath = gamePath;
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             dialog.dismiss();
-                            launch(target);
+                            launch(launchPath);
                         }
                     });
                 } catch (final Exception e) {
@@ -104,6 +160,170 @@ public class DeployActivity extends Activity {
         }).start();
     }
 
+    /** Copy assets/game.zip to files/game.zip (no decompression). */
+    private void copyAssetZip(File dst) throws Exception {
+        File tmp = new File(dst.getPath() + ".part");
+        if (tmp.exists()) {
+            tmp.delete();
+        }
+        long size = assetZipLength();
+        InputStream in = getAssets().open(ASSET_ZIP);
+        try {
+            FileOutputStream os = new FileOutputStream(tmp);
+            try {
+                byte[] buf = new byte[1024 * 1024];
+                long total = 0;
+                int lastPct = -5;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    total += n;
+                    if (size > 0) {
+                        int pct = (int) Math.min(99, total * 100 / size);
+                        if (pct >= lastPct + 5) {
+                            lastPct = pct;
+                            final int shown = pct;
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (dialog != null) {
+                                        dialog.setMessage("正在复制游戏数据 " + shown + "%…");
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                os.getFD().sync();
+            } finally {
+                os.close();
+            }
+        } finally {
+            in.close();
+        }
+        if (size > 0 && tmp.length() != size) {
+            throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + size);
+        }
+        if (dst.exists() && !dst.delete()) {
+            throw new IllegalStateException("无法覆盖旧 game.zip");
+        }
+        if (!tmp.renameTo(dst)) {
+            throw new IllegalStateException("无法重命名 game.zip");
+        }
+    }
+
+    /**
+     * Extract only root-level entries (Game.ini, mkxp.json, preload *.rb,
+     * soundfont.sf2, ...). The engine reads those through the real filesystem
+     * before/outside PhysFS.
+     */
+    private void extractBootstrap(File target) throws Exception {
+        if (!target.exists() && !target.mkdirs()) {
+            throw new IllegalStateException("mkdir failed: " + target);
+        }
+        InputStream in = getAssets().open(ASSET_ZIP);
+        // Author's zip stores GBK names WITHOUT the UTF-8 flag (docs/04).
+        ZipInputStream zis = new ZipInputStream(in, Charset.forName("GBK"));
+        int count = 0;
+        try {
+            ZipEntry e;
+            while ((e = zis.getNextEntry()) != null) {
+                String name = e.getName();
+                if (name.indexOf(0xFFFD) >= 0) {
+                    throw new IllegalStateException("zip 文件名解码损坏: " + name);
+                }
+                if (!e.isDirectory() && name.indexOf('/') < 0) {
+                    File out = new File(target, name);
+                    if (!out.getCanonicalPath().startsWith(target.getCanonicalPath() + File.separator)) {
+                        continue;
+                    }
+                    OutputStream os = new FileOutputStream(out);
+                    try {
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while ((n = zis.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                    } finally {
+                        os.close();
+                    }
+                    count++;
+                }
+                zis.closeEntry();
+            }
+        } finally {
+            zis.close();
+        }
+        if (count < 3) {
+            throw new IllegalStateException("zip 根目录引导文件缺失: " + count);
+        }
+        Log.i(TAG, "extracted " + count + " bootstrap files into " + target);
+    }
+
+    /** Open the engine's opt-in zip mount in the extracted mkxp.json. */
+    private static void enableZipMount(File target) throws Exception {
+        File conf = new File(target, "mkxp.json");
+        if (!conf.isFile()) {
+            throw new IllegalStateException("zip 内缺少 mkxp.json 引导副本");
+        }
+        byte[] raw = readAll(conf);
+        String text = new String(raw, Charset.forName("UTF-8"));
+        if (text.contains("\"zipMount\"")) {
+            text = text.replaceFirst("\"zipMount\"\\s*:\\s*(true|false)",
+                    "\"zipMount\": true");
+        } else {
+            int brace = text.indexOf('{');
+            if (brace < 0) {
+                throw new IllegalStateException("mkxp.json 格式异常");
+            }
+            text = text.substring(0, brace + 1)
+                    + "\n    \"zipMount\": true,"
+                    + text.substring(brace + 1);
+        }
+        OutputStream os = new FileOutputStream(conf);
+        try {
+            os.write(text.getBytes(Charset.forName("UTF-8")));
+        } finally {
+            os.close();
+        }
+    }
+
+    /** Sanity check the copied archive before the engine ever sees it. */
+    private void verifyZip(File zip) throws Exception {
+        ZipFile zf = new ZipFile(zip);
+        try {
+            if (zf.getEntry("Data/Scripts.rxdata") == null) {
+                throw new IllegalStateException("zip 内缺少 Data/Scripts.rxdata");
+            }
+            int n = 0;
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (!e.isDirectory()) {
+                    n++;
+                }
+            }
+            if (expectedFiles > 0 && n != expectedFiles) {
+                throw new IllegalStateException("zip 条目数不符: " + n + "/" + expectedFiles);
+            }
+            Log.i(TAG, "verified " + n + " zip entries");
+        } finally {
+            zf.close();
+        }
+    }
+
+    private long assetZipLength() {
+        try {
+            android.content.res.AssetFileDescriptor afd = getAssets().openFd(ASSET_ZIP);
+            long len = afd.getLength();
+            afd.close();
+            return len;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Legacy full extraction (fallback path only). */
     private void extract(File target) throws Exception {
         if (!target.exists() && !target.mkdirs()) {
             throw new IllegalStateException("mkdir failed: " + target);
@@ -114,6 +334,7 @@ public class DeployActivity extends Activity {
         // Entries that do carry the UTF-8 flag still decode as UTF-8.
         ZipInputStream zis = new ZipInputStream(in, java.nio.charset.Charset.forName("GBK"));
         byte[] buf = new byte[262144];
+        deployedFiles = 0;
         try {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
@@ -122,8 +343,8 @@ public class DeployActivity extends Activity {
                     throw new IllegalStateException("zip 文件名解码损坏: " + name);
                 }
                 File out = new File(target, name);
-                // zip-slip guard: canonical containment, NOT a naive ".." substring
-                // check (legit names like "Silph Co..ogg" contain "..").
+                // zip-slip guard: canonical containment, NOT a naive ".."
+                // substring check (legit names like "Silph Co..ogg" contain "..").
                 if (!out.getCanonicalPath().startsWith(target.getCanonicalPath() + File.separator)) {
                     continue;
                 }
@@ -173,10 +394,11 @@ public class DeployActivity extends Activity {
         }
     }
 
-    private void launch(File target) {
+    /** @param gamePath either files/game (extracted) or files/game.zip. */
+    private void launch(File gamePath) {
+        final File target = new File(getFilesDir(), "game");
         // Best-effort save auto-backup to shared storage so uninstalling the
         // app (which wipes the private dir) does not lose progress.
-        final File t = target;
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -184,7 +406,7 @@ public class DeployActivity extends Activity {
                     File dst = new File(android.os.Environment.getExternalStorageDirectory(),
                             "PKSA-save/backup");
                     for (String sub : new String[]{"存档", "Save"}) {
-                        File src = new File(t, sub);
+                        File src = new File(target, sub);
                         if (src.isDirectory()) {
                             copyTree(src, new File(dst, sub));
                         }
@@ -195,8 +417,10 @@ public class DeployActivity extends Activity {
                 }
             }
         }, "pksa-save-backup").start();
+        // Dev overrides stay real files under files/game; the "." mount is
+        // added before the zip, so they shadow archive entries.
         applyOverrides(target);
-        GameLibrary.setGamePath(this, target.getAbsolutePath());
+        GameLibrary.setGamePath(this, gamePath.getAbsolutePath());
         startActivity(new Intent(this, MainActivity.class));
         finish();
     }
@@ -259,7 +483,7 @@ public class DeployActivity extends Activity {
                 }
             }
         } else {
-            InputStream in = new java.io.FileInputStream(src);
+            InputStream in = new FileInputStream(src);
             try {
                 OutputStream os = new FileOutputStream(dst);
                 try {
@@ -277,9 +501,27 @@ public class DeployActivity extends Activity {
         }
     }
 
+    private static byte[] readAll(File f) throws Exception {
+        InputStream in = new FileInputStream(f);
+        try {
+            byte[] buf = new byte[(int) f.length()];
+            int off = 0;
+            int n;
+            while (off < buf.length && (n = in.read(buf, off, buf.length - off)) > 0) {
+                off += n;
+            }
+            if (off != buf.length) {
+                throw new IllegalStateException("short read: " + f);
+            }
+            return buf;
+        } finally {
+            in.close();
+        }
+    }
+
     private static int readMarker(File f) {
         try {
-            InputStream in = new java.io.FileInputStream(f);
+            InputStream in = new FileInputStream(f);
             try {
                 byte[] b = new byte[16];
                 int n = in.read(b);

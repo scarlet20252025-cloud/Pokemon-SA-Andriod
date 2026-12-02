@@ -92,6 +92,11 @@ extern "C" {
 static void rgssThreadError(RGSSThreadData *rtData, const std::string &msg);
 static void showInitError(const std::string &msg);
 
+/* SA drop-in zip mount (docs/11): set when GAME_PATH points at a regular
+ * file instead of a directory. Consumed after Config::read() so the
+ * "zipMount" opt-in can be checked first. */
+static std::string g_zipGamePath;
+
 static inline const char *glGetStringInt(GLenum name)
 {
 	return (const char *)gl.GetString(name);
@@ -279,15 +284,36 @@ int main(int argc, char *argv[])
 	// Games copied into the app's private storage (getFilesDir()) need none.
 	(void)sdkVersion;
 
-	// Set and ensure current directory
-	if (!mkxp_fs::directoryExists(dataDir)) {
+	// Set and ensure current directory. A regular file here means the shell
+	// deployed a zip (docs/11): PhysFS mounts it read-only while the real
+	// cwd stays the parent directory (bootstrap Game.ini/mkxp.json, saves
+	// and dev overrides all live there).
+	if (mkxp_fs::directoryExists(dataDir)) {
+		mkxp_fs::setCurrentDirectory(dataDir);
+	} else if (mkxp_fs::fileExists(dataDir)) {
+		std::string archivePath(dataDir);
+		size_t slash = archivePath.find_last_of("/\\");
+		std::string parent = (slash == std::string::npos) ?
+			std::string(".") : archivePath.substr(0, slash);
+		if (parent.empty())
+			parent = "/";
+		if (!mkxp_fs::directoryExists(parent.c_str()) ||
+		    !mkxp_fs::setCurrentDirectory(parent.c_str())) {
+			char buf[200];
+			snprintf(buf, sizeof(buf), "Failed to switch to game archive parent %s",
+			         parent.c_str());
+			showInitError(std::string(buf));
+			SDL_Quit();
+			return 0;
+		}
+		g_zipGamePath = archivePath;
+	} else {
 		char buf[200];
 		snprintf(buf, sizeof(buf), "Failed to set current directory to %s", dataDir);
 		showInitError(std::string(buf));
 		SDL_Quit();
 		return 0;
 	}
-	mkxp_fs::setCurrentDirectory(dataDir);
 
 	env->ReleaseStringUTFChars(strJGamePath, dataDir);
 	env->DeleteLocalRef(strJGamePath);
@@ -312,6 +338,17 @@ int main(int argc, char *argv[])
 #ifdef MKXPZ_PORTABLE
 	Portable::applyConfig(conf, portableGame);
 #endif
+
+	/* SA drop-in zip mount: opt-in via mkxp.json "zipMount" (default false,
+	 * see docs/11). A directory GAME_PATH is untouched by this feature. */
+	if (!g_zipGamePath.empty()) {
+		if (!conf.zipMount) {
+			showInitError("GAME_PATH is a file but \"zipMount\" is not enabled in mkxp.json");
+			SDL_Quit();
+			return 0;
+		}
+		conf.gameFolder = g_zipGamePath;
+	}
 
 #if defined(__WIN32__)
 	// Create a debug console in debug mode

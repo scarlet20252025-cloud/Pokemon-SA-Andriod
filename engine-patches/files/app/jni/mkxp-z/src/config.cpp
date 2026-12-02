@@ -173,6 +173,8 @@ void Config::read(int argc, char *argv[]) {
         {"customScript", ""},
         {"pathCache", true},
         {"pathCacheDisk", true},
+        /* SA drop-in zip mount: opt-in, see main.cpp and docs/11. */
+        {"zipMount", false},
         {"useScriptNames", 1},
         {"preloadScript", json::array({})},
         {"RTP", json::array({})},
@@ -249,6 +251,7 @@ try { exp } catch (...) {}
     SET_OPT(allowSymlinks, boolean);
     SET_OPT(pathCache, boolean);
     SET_OPT(pathCacheDisk, boolean);
+    SET_OPT(zipMount, boolean);
     SET_OPT_CUSTOMKEY(jit.enabled, JITEnable, boolean);
     SET_OPT_CUSTOMKEY(jit.verboseLevel, JITVerboseLevel, integer);
     SET_OPT_CUSTOMKEY(jit.maxCache, JITMaxCache, integer);

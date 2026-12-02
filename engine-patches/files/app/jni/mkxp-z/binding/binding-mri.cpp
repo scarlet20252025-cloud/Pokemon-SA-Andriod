@@ -972,6 +972,88 @@ static void runCustomScript(const std::string &filename) {
 
 VALUE kernelLoadDataInt(const char *filename, bool rubyExc, bool raw);
 
+/* SA drop-in zip mount (docs/11). Essentials probes game data through Ruby's
+ * real-filesystem File/FileTest (safeExists?, pbGetFileChar) before handing
+ * the path to Bitmap/Audio, which do read through PhysFS. When the game
+ * folder is a mounted zip those probes are false unless they fall back to
+ * the virtual filesystem. Only evaluated when mkxp.json enables "zipMount";
+ * an extracted game folder is unaffected. */
+static const char pksaZipMountShim[] = R"PKSA(
+module PksaPhysFS
+  module_function
+
+  def exists?(path)
+    return false if path.nil?
+    name = path.to_s
+    return false if name.empty?
+    System.exists?(name)
+  rescue Exception
+    false
+  end
+end
+
+module FileTest
+  class << self
+    unless method_defined?(:pksa_real_exist?)
+      alias_method :pksa_real_exist?, :exist?
+    end
+
+    def exist?(path)
+      return true if pksa_real_exist?(path)
+      PksaPhysFS.exists?(path)
+    end
+    alias_method :exists?, :exist?
+  end
+end
+
+class File
+  class << self
+    unless method_defined?(:pksa_real_exist?)
+      alias_method :pksa_real_exist?, :exist?
+    end
+
+    def exist?(path)
+      return true if pksa_real_exist?(path)
+      PksaPhysFS.exists?(path)
+    end
+    alias_method :exists?, :exist?
+
+    unless method_defined?(:pksa_real_open)
+      alias_method :pksa_real_open, :open
+    end
+
+    # Read-only opens fall back to the mounted archive. Modes containing
+    # 'w', 'a' or '+' keep the original behavior (saves stay on real disk).
+    def open(path, mode = "r", *rest, &blk)
+      m = mode.to_s
+      unless m.start_with?("r") && !m.include?("+")
+        return pksa_real_open(path, mode, *rest, &blk)
+      end
+
+      io = nil
+      begin
+        io = pksa_real_open(path, mode, *rest)
+      rescue Errno::ENOENT, Errno::EACCES => realError
+        begin
+          io = System.open_read(path.to_s)
+        rescue Exception
+          raise realError
+        end
+      end
+
+      if blk
+        begin
+          return blk.call(io)
+        ensure
+          io.close rescue nil
+        end
+      end
+      io
+    end
+  end
+end
+)PKSA";
+
 struct BacktraceData {
     /* Maps: Ruby visible filename, To: Actual script name */
     BoostHash<std::string, std::string> scriptNames;
@@ -1069,6 +1151,23 @@ static void runRMXPScripts(BacktraceData &btData) {
         rb_ary_store(script, 3, rb_utf8_str_new_cstr(decodeBuffer.c_str()));
     }
     
+    /* SA drop-in zip mount (docs/11): install the read-only filesystem
+     * fallback before preload scripts and game scripts run. */
+    if (conf.zipMount) {
+        int shimState = 0;
+        rb_eval_string_protect(pksaZipMountShim, &shimState);
+        if (shimState) {
+            VALUE err = rb_gv_get("$!");
+            if (err != Qnil) {
+                VALUE msg = rb_funcall(err, rb_intern("to_s"), 0);
+                Debug() << "zipMount shim failed:" <<
+                    std::string(RSTRING_PTR(msg), RSTRING_LEN(msg));
+            } else {
+                Debug() << "zipMount shim failed";
+            }
+        }
+    }
+
     /* Execute preloaded scripts */
     for (std::vector<std::string>::const_iterator i = conf.preloadScripts.begin();
          i != conf.preloadScripts.end(); ++i)
