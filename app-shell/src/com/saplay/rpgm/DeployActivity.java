@@ -52,6 +52,19 @@ public class DeployActivity extends Activity {
     private static final String MARKER = ".pksa_deploy_version";
     /** Docs/11 rollback switch: false = always full-extract (old behavior). */
     private static final boolean ZIP_MOUNT = true;
+    /**
+     * Docs/12 no-copy mount: keep assets/game.zip inside the APK and pass its
+     * fd + startOffset + length to the engine (see zipassetio.h). The engine
+     * duplicates the fd and pread()s it; the Java side must never close it.
+     * Any failure here falls back to copyAssetZip(); a native mount failure
+     * leaves FD_FAIL_FLAG behind so the next launch takes the copy path.
+     */
+    private static final boolean ZIP_MOUNT_IO = true;
+    private static final String FD_FAIL_FLAG = ".pksa_fd_failed";
+    /** JNI contract read by main.cpp through DeployActivity's ClassLoader. */
+    static int ZIP_ASSET_FD = -1;
+    static long ZIP_ASSET_OFFSET = -1L;
+    static long ZIP_ASSET_LENGTH = -1L;
     private ProgressDialog dialog;
     private volatile int deployedFiles = 0;
     // set by build-standalone.ps1 from the zip central directory; -1 = unchecked
@@ -70,6 +83,7 @@ public class DeployActivity extends Activity {
         }
         final File target = new File(getFilesDir(), "game");
         final File zip = new File(getFilesDir(), ZIP_NAME);
+        final File fdFailFlag = new File(target, FD_FAIL_FLAG);
         File marker = new File(target, MARKER);
         File scripts = new File(target, "Data/Scripts.rxdata");
         int vc = 1;
@@ -77,9 +91,21 @@ public class DeployActivity extends Activity {
             vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
         } catch (Exception ignored) {
         }
+        // Captured before the deploy thread runs cleanTarget(), which removes
+        // the marker; a failed native mount leaves it for the next launch.
+        final boolean skipFd = fdFailFlag.exists();
         if (marker.exists() && readMarker(marker) == vc) {
-            // Zip-mount deploy: require the copied archive to still match the
-            // APK asset (a truncated copy must not silently become game data).
+            // Docs/12 first: prefer the in-APK asset even if an old 993 MB
+            // copy is still lying around (a native mount failure sets skipFd,
+            // which keeps this from looping).
+            if (ZIP_MOUNT && ZIP_MOUNT_IO && !skipFd && attachAssetZipFd()) {
+                deleteStaleZip(zip);
+                launch(target);
+                return;
+            }
+            // Copied-zip deploy (docs/11): require the copied archive to still
+            // match the APK asset (a truncated copy must not silently become
+            // game data).
             if (ZIP_MOUNT && zip.isFile()) {
                 long assetLen = assetZipLength();
                 if (assetLen <= 0 || zip.length() == assetLen) {
@@ -105,7 +131,7 @@ public class DeployActivity extends Activity {
         } catch (Exception ignore) {
             // compressed asset or missing fd: keep generic hint
         }
-        dialog.setMessage("首次启动需部署" + sizeHint + " 数据（复制 zip，无需解压），请保持前台等待…");
+        dialog.setMessage("首次启动需部署" + sizeHint + " 数据（直接读取 APK 内 zip，无需复制），请保持前台等待…");
         dialog.setCancelable(false);
         dialog.show();
         final int fvc = vc;
@@ -119,23 +145,52 @@ public class DeployActivity extends Activity {
                     cleanTarget(target);
                     File gamePath = target;
                     if (ZIP_MOUNT) {
-                        try {
-                            copyAssetZip(zip);
-                            extractBootstrap(target);
-                            enableZipMount(target);
-                            verifyZip(zip);
-                            gamePath = zip;
-                            Log.i(TAG, "zip ready: " + zip + " (" + zip.length() + " bytes)");
-                        } catch (Exception zipErr) {
-                            // Disk full / truncated copy / damaged central dir: fall
-                            // back to the proven full extraction (slow but identical
-                            // to the pre-zip behavior).
-                            Log.w(TAG, "zip deploy failed, falling back to full extract", zipErr);
-                            zip.delete();
-                            new File(zip.getPath() + ".part").delete();
-                            cleanTarget(target);
-                            extract(target);
-                            gamePath = target;
+                        boolean fdOk = false;
+                        if (ZIP_MOUNT_IO && !skipFd) {
+                            try {
+                                if (attachAssetZipFd()) {
+                                    try {
+                                        extractBootstrap(target);
+                                        enableZipMount(target, true);
+                                        fdFailFlag.delete();
+                                        deleteStaleZip(zip);
+                                        fdOk = true;
+                                        gamePath = target;
+                                        Log.e(TAG, "zip ready (APK asset fd, no copy)");
+                                    } catch (Exception fdErr) {
+                                        // Bootstrap/mkxp.json write failed; the
+                                        // copy path below is known-good.
+                                        Log.e(TAG, "asset fd bootstrap failed", fdErr);
+                                        clearAssetZipFd();
+                                        cleanTarget(target);
+                                    }
+                                }
+                            } catch (Throwable fdErr) {
+                                Log.e(TAG, "asset fd setup failed", fdErr);
+                                clearAssetZipFd();
+                            }
+                        }
+                        if (!fdOk) {
+                            try {
+                                copyAssetZip(zip);
+                                extractBootstrap(target);
+                                enableZipMount(target, false);
+                                verifyZip(zip);
+                                fdFailFlag.delete();
+                                gamePath = zip;
+                                Log.e(TAG, "zip ready (copy): " + zip + " ("
+                                        + zip.length() + " bytes)");
+                            } catch (Exception zipErr) {
+                                // Disk full / truncated copy / damaged central dir: fall
+                                // back to the proven full extraction (slow but identical
+                                // to the pre-zip behavior).
+                                Log.w(TAG, "zip deploy failed, falling back to full extract", zipErr);
+                                zip.delete();
+                                new File(zip.getPath() + ".part").delete();
+                                cleanTarget(target);
+                                extract(target);
+                                gamePath = target;
+                            }
                         }
                     } else {
                         // Rollback switch: drop any stale zip copy, then extract.
@@ -166,6 +221,137 @@ public class DeployActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /**
+     * Docs/12: expose assets/game.zip as fd + startOffset + length for the
+     * engine. The fd is deliberately NOT closed on success (native dup()s it
+     * into a PHYSFS_Io); only a previous handoff is closed when replacing it.
+     */
+    private boolean attachAssetZipFd() {
+        clearAssetZipFd();
+        android.content.res.AssetFileDescriptor afd = null;
+        try {
+            afd = getAssets().openFd(ASSET_ZIP);
+            long len = afd.getLength();
+            long off = afd.getStartOffset();
+            if (len <= 0 || off < 0) {
+                Log.e(TAG, "ZIPFD rejected: length=" + len + " offset=" + off);
+                return false;
+            }
+            android.os.ParcelFileDescriptor pfd = afd.getParcelFileDescriptor();
+            if (pfd == null) {
+                Log.e(TAG, "ZIPFD rejected: no ParcelFileDescriptor");
+                return false;
+            }
+            // Check the window before detaching: pread() does not move the
+            // descriptor offset and afd.close() still owns cleanup on failure.
+            if (!zipWindowLooksSane(pfd.getFileDescriptor(), off, len)) {
+                Log.e(TAG, "ZIPFD rejected: zip header/EOCD check failed");
+                return false;
+            }
+            int fd = pfd.detachFd();
+            ZIP_ASSET_FD = fd;
+            ZIP_ASSET_OFFSET = off;
+            ZIP_ASSET_LENGTH = len;
+            Log.e(TAG, "ZIPFD ready: fd=" + fd + " offset=" + off + " length=" + len);
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "ZIPFD unavailable, falling back to copy", t);
+            return false;
+        } finally {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** Close the Java-owned handoff fd (native holds its own dup()). */
+    private static void clearAssetZipFd() {
+        int fd = ZIP_ASSET_FD;
+        ZIP_ASSET_FD = -1;
+        ZIP_ASSET_OFFSET = -1L;
+        ZIP_ASSET_LENGTH = -1L;
+        if (fd >= 0) {
+            try {
+                android.os.ParcelFileDescriptor.adoptFd(fd).close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * First local header and a plausible EOCD must live inside the advertised
+     * asset window. Guards against a truncated/compressed asset (openFd only
+     * works for stored entries) and against a stale fd number.
+     */
+    private static boolean zipWindowLooksSane(java.io.FileDescriptor desc,
+                                              long off, long len) {
+        try {
+            byte[] head = new byte[4];
+            if (readAt(desc, head, 0, 4, off) != 4) {
+                return false;
+            }
+            if (head[0] != 'P' || head[1] != 'K'
+                    || ((head[2] != 3 || head[3] != 4) && (head[2] != 5 || head[3] != 6))) {
+                return false;
+            }
+            int tailLen = (int) Math.min(len, 65557L);
+            byte[] tail = new byte[tailLen];
+            if (readAt(desc, tail, 0, tailLen, off + len - tailLen) != tailLen) {
+                return false;
+            }
+            for (int i = tailLen - 22; i >= 0; i--) {
+                if (tail[i] == 'P' && tail[i + 1] == 'K'
+                        && tail[i + 2] == 5 && tail[i + 3] == 6) {
+                    long eocdAbs = len - tailLen + i;
+                    int commentLen = (tail[i + 20] & 0xFF) | ((tail[i + 21] & 0xFF) << 8);
+                    if (eocdAbs + 22 + commentLen != len) {
+                        continue; // signature inside the comment
+                    }
+                    long cdSize = u32(tail, i + 12);
+                    long cdOff = u32(tail, i + 16);
+                    return cdOff >= 0 && cdSize >= 0 && cdOff + cdSize <= eocdAbs;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            Log.e(TAG, "ZIPFD sanity check failed", t);
+            return false;
+        }
+    }
+
+    private static int readAt(java.io.FileDescriptor fd, byte[] buf, int at, int len, long pos) {
+        int done = 0;
+        while (done < len) {
+            int n;
+            try {
+                n = android.system.Os.pread(fd, buf, at + done, len - done, pos + done);
+            } catch (Exception e) {
+                return -1;
+            }
+            if (n <= 0) {
+                break;
+            }
+            done += n;
+        }
+        return done;
+    }
+
+    private static long u32(byte[] b, int i) {
+        return (b[i] & 0xFFL) | ((b[i + 1] & 0xFFL) << 8)
+                | ((b[i + 2] & 0xFFL) << 16) | ((b[i + 3] & 0xFFL) << 24);
+    }
+
+    /** Drop the old 993 MB copy once the APK asset is mounted. */
+    private static void deleteStaleZip(File zip) {
+        new File(zip.getPath() + ".part").delete();
+        if (zip.exists() && zip.delete()) {
+            Log.e(TAG, "removed stale copy " + zip);
+        }
     }
 
     /** Copy assets/game.zip to files/game.zip (no decompression). */
@@ -250,7 +436,25 @@ public class DeployActivity extends Activity {
         if (!target.exists() && !target.mkdirs()) {
             throw new IllegalStateException("mkdir failed: " + target);
         }
-        InputStream in = getAssets().open(ASSET_ZIP);
+        InputStream in = null;
+        android.content.res.AssetFileDescriptor afd = null;
+        try {
+            // Prefer the AssetFileDescriptor stream: unlike getAssets().open()
+            // it is a real FileInputStream window, so ZipInputStream can
+            // lseek() over the stored payload instead of reading ~993 MB just
+            // to reach the ~14 root-level bootstrap entries.
+            afd = getAssets().openFd(ASSET_ZIP);
+            in = afd.createInputStream();
+        } catch (Exception e) {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Exception ignored) {
+                }
+                afd = null;
+            }
+            in = getAssets().open(ASSET_ZIP);
+        }
         // Author's zip stores GBK names WITHOUT the UTF-8 flag (docs/04).
         ZipInputStream zis = new ZipInputStream(in, Charset.forName("GBK"));
         int count = 0;
@@ -282,6 +486,12 @@ public class DeployActivity extends Activity {
             }
         } finally {
             zis.close();
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Exception ignored) {
+                }
+            }
         }
         if (count < 3) {
             throw new IllegalStateException("zip 根目录引导文件缺失: " + count);
@@ -290,31 +500,37 @@ public class DeployActivity extends Activity {
     }
 
     /** Open the engine's opt-in zip mount in the extracted mkxp.json. */
-    private static void enableZipMount(File target) throws Exception {
+    private static void enableZipMount(File target, boolean io) throws Exception {
         File conf = new File(target, "mkxp.json");
         if (!conf.isFile()) {
             throw new IllegalStateException("zip 内缺少 mkxp.json 引导副本");
         }
         byte[] raw = readAll(conf);
         String text = new String(raw, Charset.forName("UTF-8"));
-        if (text.contains("\"zipMount\"")) {
-            text = text.replaceFirst("\"zipMount\"\\s*:\\s*(true|false)",
-                    "\"zipMount\": true");
-        } else {
-            int brace = text.indexOf('{');
-            if (brace < 0) {
-                throw new IllegalStateException("mkxp.json 格式异常");
-            }
-            text = text.substring(0, brace + 1)
-                    + "\n    \"zipMount\": true,"
-                    + text.substring(brace + 1);
-        }
+        text = setJsonBool(text, "zipMount", true);
+        text = setJsonBool(text, "zipMountIo", io);
         OutputStream os = new FileOutputStream(conf);
         try {
             os.write(text.getBytes(Charset.forName("UTF-8")));
         } finally {
             os.close();
         }
+    }
+
+    /** Set (or insert) a top-level boolean key in the small mkxp.json text. */
+    private static String setJsonBool(String text, String key, boolean value) {
+        String pattern = "\"" + key + "\"\\s*:\\s*(true|false)";
+        String repl = "\"" + key + "\": " + value;
+        if (text.contains("\"" + key + "\"")) {
+            return text.replaceFirst(pattern, repl);
+        }
+        int brace = text.indexOf('{');
+        if (brace < 0) {
+            throw new IllegalStateException("mkxp.json 格式异常");
+        }
+        return text.substring(0, brace + 1)
+                + "\n    " + repl + ","
+                + text.substring(brace + 1);
     }
 
     /** Sanity check the copied archive before the engine ever sees it. */
