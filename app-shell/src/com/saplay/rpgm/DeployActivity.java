@@ -92,12 +92,15 @@ public class DeployActivity extends Activity {
             vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
         } catch (Exception ignored) {
         }
-        // Captured before the deploy thread runs cleanTarget(), which removes the
-        // marker. It exists only if the previous fd launch never reached the
-        // end of engine init (native deletes it there), so treat that as a
-        // failed attempt and use the proven copy path this time.
-        final boolean skipFd = fdAttemptFlag.exists();
-        if (marker.exists() && readMarker(marker) == vc) {
+        // A redeploy (versionCode change) wipes files/game via cleanTarget, so
+        // an old attempt marker must not disable fd for the new package.
+        final boolean sameVersion = marker.exists() && readMarker(marker) == vc;
+        // Captured before the deploy thread runs cleanTarget(), which removes
+        // the marker. It exists only if an fd launch of THIS version never
+        // reached the end of engine init (native deletes it there), or if the
+        // copied-zip fallback pinned this version to the copy path.
+        final boolean skipFd = sameVersion && fdAttemptFlag.exists();
+        if (sameVersion) {
             // Docs/12 first: prefer the in-APK asset even if an old 993 MB
             // copy is still lying around (a native mount failure sets skipFd,
             // which keeps this from looping).
@@ -182,7 +185,10 @@ public class DeployActivity extends Activity {
                                 extractBootstrap(target);
                                 enableZipMount(target, false);
                                 verifyZip(zip);
-                                fdAttemptFlag.delete();
+                                // Sticky fallback: keep fd disabled for this
+                                // versionCode. cleanTarget on the next APK
+                                // update removes it, so a new package retries.
+                                armFdAttempt(fdAttemptFlag);
                                 gamePath = zip;
                                 Log.e(TAG, "zip ready (copy): " + zip + " ("
                                         + zip.length() + " bytes)");

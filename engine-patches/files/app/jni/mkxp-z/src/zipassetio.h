@@ -66,6 +66,24 @@ inline int64_t length()
 	return source().length;
 }
 
+/* Set by FileSystem::addZipAsset() on success; main.cpp uses it to disarm the
+ * shell's attempt marker only after the whole engine init succeeded. */
+inline bool &mountedFlag()
+{
+	static bool value = false;
+	return value;
+}
+
+inline void markMounted()
+{
+	mountedFlag() = true;
+}
+
+inline bool mounted()
+{
+	return mountedFlag();
+}
+
 inline void clear()
 {
 	Source &s = source();
@@ -303,6 +321,8 @@ inline Source &source()
 
 inline bool active() { return false; }
 inline int64_t length() { return 0; }
+inline void markMounted() { }
+inline bool mounted() { return false; }
 inline bool fingerprint(uint64_t &) { return false; }
 inline PHYSFS_Io *createIo() { return NULL; }
 }

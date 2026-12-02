@@ -146,9 +146,6 @@ struct SharedStatePrivate
 		 * Only active when the shell wrote "zipMountIo": true, so the docs/11
 		 * copied-zip path below stays byte-for-byte unchanged otherwise. */
 		const bool zipAssetMount = config.zipMountIo && zipasset::active();
-		/* Only disarm the shell's attempt marker when the APK asset is the
-		 * mount that actually succeeded (not the copied-zip fallback). */
-		bool zipAssetMounted = false;
 
 		/* SA drop-in zip mount (docs/11): when GAME_PATH was an archive,
 		 * config.gameFolder holds the zip path. Mount the writable cwd first
@@ -162,7 +159,7 @@ struct SharedStatePrivate
 		if (zipAssetMount) {
 			fileSystem.addPath(".");
 			if (fileSystem.addZipAsset("game.zip")) {
-				zipAssetMounted = true;
+				zipasset::markMounted();
 				/* Saves/patches must still land on real storage, never in the
 				 * APK. "." is the writable cwd (files/game). */
 				if (!PHYSFS_setWriteDir(".")) {
@@ -227,12 +224,9 @@ struct SharedStatePrivate
 		if (rgssVer <= 2)
 			midiState.initIfNeeded(threadData->config);
 
-		/* docs/12: the fd mount, path-cache scan and font scan all made it
-		 * through. Disarm the shell's attempt marker now; a crash before this
-		 * point leaves it in place, so the next launch takes the copied-zip
-		 * path instead of crash-looping on a bad Io. */
-		if (zipAssetMounted)
-			unlink(".pksa_fd_attempt");
+		/* The shell's attempt marker is disarmed by main.cpp only after this
+		 * whole constructor and SharedState::initInstance() returned; a crash
+		 * anywhere up to there leaves it in place (docs/12). */
 	}
 
 	~SharedStatePrivate()

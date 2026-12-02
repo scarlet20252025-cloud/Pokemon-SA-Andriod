@@ -164,6 +164,16 @@ int rgssThreadFun(void *userdata)
 		return 0;
 	}
 
+#ifdef MKXPZ_BUILD_ANDROID
+	/* docs/12: the APK-asset mount, path-cache scan, font scan and the rest
+	 * of SharedState::initInstance() all made it through. Disarm the shell's
+	 * attempt marker right before script execution starts; a crash before
+	 * this point leaves it armed, so the next launch takes the copied-zip
+	 * path instead of crash-looping on a bad Io. */
+	if (zipasset::mounted())
+		unlink(".pksa_fd_attempt");
+#endif
+
 	// Start script execution
 	scriptBinding->execute();
 
