@@ -317,7 +317,8 @@ public class DeployActivity extends Activity {
             ZIP_INDEX = idx;
             Log.e(TAG, "ZIPFD ready: fd=" + ZIP_ASSET_FD + " offset=" + off
                     + " length=" + len + " entries=" + idx.fileCount
-                    + " roots=" + idx.roots.size());
+                    + " roots=" + idx.roots.size()
+                    + " writable=" + idx.writable.size());
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "ZIPFD unavailable, falling back to copy", t);
@@ -637,6 +638,7 @@ public class DeployActivity extends Activity {
             long off = ZIP_ASSET_OFFSET;
             String canon = target.getCanonicalPath() + File.separator;
             int materialized = 0;
+            int skipped = 0;
             for (ZipRootEntry e : ZIP_INDEX.writable) {
                 if (materialized >= 256) {
                     Log.e(TAG, "runtime dirs: materialize cap reached");
@@ -647,7 +649,8 @@ public class DeployActivity extends Activity {
                     continue;
                 }
                 if (out.isFile()) {
-                    continue; // keep player saves / existing overrides
+                    skipped++; // keep player saves / existing overrides
+                    continue;
                 }
                 File parent = out.getParentFile();
                 if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
@@ -658,7 +661,9 @@ public class DeployActivity extends Activity {
                 materialized++;
             }
             Log.e(TAG, "runtime dirs: created=" + created
-                    + " materialized=" + materialized);
+                    + " materialized=" + materialized
+                    + " skipped=" + skipped
+                    + " writable=" + ZIP_INDEX.writable.size());
         } catch (Throwable t) {
             Log.e(TAG, "runtime dirs setup failed", t);
         }
