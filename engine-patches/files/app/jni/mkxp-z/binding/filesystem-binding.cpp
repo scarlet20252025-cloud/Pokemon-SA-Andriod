@@ -40,7 +40,9 @@
 
 static void fileIntFreeInstance(void *inst) {
     SDL_RWops *ops = static_cast<SDL_RWops *>(inst);
-    
+    if (!ops)
+        return;
+
     SDL_RWclose(ops);
     SDL_FreeRW(ops);
 }
@@ -123,16 +125,20 @@ RB_METHOD(fileIntRead) {
 #else
     SDL_RWread(ops, RSTRING_PTR(data), 1, length);
 #endif
-    
+
     return data;
 }
 
 RB_METHOD(fileIntClose) {
     RB_UNUSED_PARAM;
-    
+
     SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
     SDL_RWclose(ops);
-    
+    SDL_FreeRW(ops);
+    /* Do not let a later method call or free() touch the closed handle.
+     * getPrivateData() raises on NULL, which is the desired "closed stream". */
+    setPrivateData(self, (void *) NULL);
+
     return Qnil;
 }
 
@@ -153,33 +159,82 @@ RB_METHOD(fileIntBinmode) {
     return Qnil;
 }
 
-#if RAPI_FULL <= 187
+/* Ruby's IO methods (pos/pos=/seek/eof?/size) assume a real file descriptor;
+ * FileInt is a PHYSFS-backed SDL_RWops wrapper, so they all raised
+ * IOError "closed stream". scripts call file.pos= when probing OGG length
+ * (getPlayTime2) right after BGM starts (docs/12 §12). Implement them on the
+ * RWops. */
 RB_METHOD(fileIntPos) {
     SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
-    
+
     long long pos = SDL_RWtell(ops); // Will return -1 if it doesn't work
     return LL2NUM(pos);
 }
-#endif
+
+RB_METHOD(fileIntSetPos) {
+    long long pos = 0;
+    rb_get_args(argc, argv, "L", &pos RB_ARG_END);
+
+    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    if (pos < 0 || SDL_RWseek(ops, pos, SEEK_SET) < 0)
+        rb_raise(rb_eIOError, "invalid seek position");
+
+    return LL2NUM(pos);
+}
+
+RB_METHOD(fileIntSeek) {
+    long long offset = 0;
+    int whence = 0;
+    rb_get_args(argc, argv, "L|i", &offset, &whence RB_ARG_END);
+
+    int sdlWhence = SEEK_SET;
+    if (whence == 1)
+        sdlWhence = SEEK_CUR;
+    else if (whence == 2)
+        sdlWhence = SEEK_END;
+
+    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    if (SDL_RWseek(ops, offset, sdlWhence) < 0)
+        rb_raise(rb_eIOError, "invalid seek position");
+
+    return INT2FIX(0); // Ruby IO#seek returns 0
+}
+
+RB_METHOD(fileIntEof) {
+    RB_UNUSED_PARAM;
+
+    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    Sint64 pos = SDL_RWtell(ops);
+    Sint64 size = SDL_RWsize(ops);
+
+    return (size >= 0 && pos >= size) ? Qtrue : Qfalse;
+}
+
+RB_METHOD(fileIntSize) {
+    RB_UNUSED_PARAM;
+
+    SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
+    return LL2NUM(SDL_RWsize(ops));
+}
 
 VALUE
 kernelLoadDataInt(const char *filename, bool rubyExc, bool raw) {
     //rb_gc_start();
-    
+
     VALUE port = fileIntForPath(filename, rubyExc);
     VALUE result;
     if (!raw) {
         VALUE marsh = rb_const_get(rb_cObject, rb_intern("Marshal"));
-        
+
         // FIXME need to catch exceptions here with begin rescue
         VALUE data = fileIntRead(0, 0, port);
         result = rb_funcall2(marsh, rb_intern("load"), 1, &data);
     } else {
         result = fileIntRead(0, 0, port);
     }
-    
+
     rb_funcall2(port, rb_intern("close"), 0, NULL);
-    
+
     return result;
 }
 
@@ -308,8 +363,13 @@ void fileIntBindingInit() {
     // so either that has to be fixed or necessary
     // IO functions have to be overridden
     rb_define_alias(klass, "getc", "getbyte");
-    _rb_define_method(klass, "pos", fileIntPos);
 #endif
+    /* Override IO's fd-based methods for the RWops-backed FileInt. */
+    _rb_define_method(klass, "pos", fileIntPos);
+    _rb_define_method(klass, "pos=", fileIntSetPos);
+    _rb_define_method(klass, "seek", fileIntSeek);
+    _rb_define_method(klass, "eof?", fileIntEof);
+    _rb_define_method(klass, "size", fileIntSize);
     _rb_define_method(klass, "binmode", fileIntBinmode);
     _rb_define_method(klass, "close", fileIntClose);
     
