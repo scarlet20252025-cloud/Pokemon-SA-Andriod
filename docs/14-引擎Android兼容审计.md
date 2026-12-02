@@ -12,7 +12,7 @@
 
 1. **覆盖层内没有找到 P0（越界写/双重释放/UAF）**。审计中最像 P0 的三处，
    逐一对照 PhysFS `release-3.2.0` 源码后确认是**正确**的（§3.1.5）。
-2. **修掉 1 个 P1 功能错误 + 1 个 P1 行为回归 + 1 个 P0 异常路径 + 6 个 P2**（commit `134101f` + `listdir` 提交，见 §5）：
+2. **修掉 1 个 P0 异常路径 + 3 个 P1（含 1 个行为回归）+ 5 个 P2**（commit `134101f`、`e3fea44`，见 §5）：
    - GBK 别名命中后无视 path cache，目录大小写与 zip 不一致时 `NoFileError` / `PHYSFSError`；
    - 别名回退只解析 basename，**非 ASCII 目录**（docs/11 已登记的限制 #1）直接失败；
    - `FileInt#close` 二次调用会抛 `No instance data`（违反 `IO#close` 幂等语义），
@@ -138,7 +138,7 @@
 | P0-1 | `bitmap.cpp:493-511` | GIF 超限分支 `throw new Exception(...)` 抛的是 `Exception*`，而全树都是 `catch (const Exception&)` → 接不住，异常逃逸触发 `std::terminate()`（SIGABRT）。且 `p = new BitmapPrivate(this)` 已先执行，异常路径泄漏 gif 与 p | **P0** | 全树唯一一处 `throw new`（grep `throw new ` 只此一行）；`Exception` 按值抛出是 mkxp 的约定 | ✅ 已修：`throw Exception`；判界 `>=` 改 `>`（等于上限本身合法）；检查移到 `new BitmapPrivate` 之前并 `gif_finalise` |
 | P1-1 | `filesystem.cpp:1424` `openReadEnumCB` | GBK 别名命中后按**请求目录的大小写**拼路径；PhysFS 区分大小写，`graphics/faces/坂木.png` 找不到 `Graphics/Faces/坂木.png` | **P1** | 旧代码 `fullPath = data.origDir + "/" + filename`；pathCache 存在的唯一理由就是这种大小写不一致 | ✅ 已修：改走 `pathTrans` 还原目录；失败再回落 origDir |
 | P1-2 | `filesystem.cpp:543` `fsResolveDirAlias` | 别名只解析 basename，**非 ASCII 目录**（GBK 目录名）永远失败（docs/11 §3 风险 #1） | **P1**（通用）/ P2（本包实测无非 ASCII 目录） | 旧 `fsResolveUtf8Alias` 直接 `PHYSFS_enumerate(dir)`，dir 是 UTF-8 请求字节 | ✅ 已修：逐段解析目录（literal → 大小写/GBK 枚举），`openReadRaw`/`exists` 同时受益 |
-| P1-3 | `filesystem-binding.cpp:132` `fileIntClose` | 二次 `close` 抛 `No instance data`（`getPrivateData` 在 NULL 上 raise）；`IO#close` 应为幂等 | **P1** | `getPrivateData` 的 `if (!c) raiseRbExc(...)`（`binding-util.h:199-208`）；游戏脚本 `ensure` 里常见重复 close | ✅ 已修：直接读 `RTYPEDDATA_DATA`，NULL 直接返回 nil |
+| P1-3 | `filesystem-binding.cpp:132` `fileIntClose` / `:154` `fileIntRewind` | ① 二次 `close` 抛 `No instance data`（`getPrivateData` 在 NULL 上 raise），违反 `IO#close` 幂等；② `IO#rewind` 在 CRuby 里走 fd，FileInt 未实现 → zip 流上必抛 | **P1** | `getPrivateData` 的 `if (!c) raiseRbExc(...)`（`binding-util.h:199-208`）；`rewind` 不在覆盖方法列表里 | ✅ 已修：close 直接读 `RTYPEDDATA_DATA`，NULL 返回 nil；新增 `rewind` → `SDL_RWseek(0)` |
 | P2-1 | `DeployActivity.java:273` + `zipassetio.h:53` | native 只 `dup()`、不持有基 fd 的所有权；若壳在挂载后关闭/重发 fd（目前 `onDestroy` 不关，安全），`fingerprint()` 会失败 → 磁盘 pathCache 静默退化为每次全扫 | P2 | `clearAssetZipFd()` 在 `attachAssetZipFd()` 开头调用；契约写在 Java 注释里 | 保持“挂载后不再 attach”；或 native 在 `set()` 时自己 `dup()` 一份并负责关闭 |
 | P2-2 | `zipassetio.h:119` `probe` | `offset+length` 用 64 位加法判界，恶意/损坏的 Java 值可溢出绕过 | P2 | 旧代码 `(int64_t)st.st_size < offset + length` | ✅ 已修：改减法判界 |
 | P2-3 | `filesystem.cpp:1054` `pathCacheComputeStamp` | cwd 里若有残留真 `game.zip`，`stat` 会哈希残留文件而不是 APK → APK 更新后 stamp 仍命中，pathCache 可能是旧的 | P2 | `zipasset::isMountPath()` 修复前不存在；`PHYSFS_getSearchPath` 返回 mount 路径 | ✅ 已修：虚拟挂载优先 `fingerprint()`，并记录 mount 名 |
@@ -166,7 +166,7 @@
 
 ---
 
-## 4. 已修项（commit `134101f` + `listdir` 提交）
+## 4. 已修项（commit `134101f` + `e3fea44`）
 
 | 文件 | 改动 | 影响面 |
 |---|---|---|
