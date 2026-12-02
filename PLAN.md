@@ -75,3 +75,5 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
       仅 B 线（webp）；FUSE 基线冷 53.2s/局内 56–57fps 入库（docs/09）
 - [x] M12：slim 黑屏根因链定位（WEBP init→openRead→Ruby File.exist?/Dir.glob）；
       决策 slim 保留 PNG（nowebp 1218.7MB −34%），真机标题✔居中✔；webp 变体作废（docs/09）
+- [x] M13：NPC消失/贴图错误根因=nowebp v1 GBK名字乱码；v2 以plain正确名字重打+manifest vc10319；
+      真机NO MATCH=0、NPC可见、57.1/59.0fps，用户确认正常（docs/09）
