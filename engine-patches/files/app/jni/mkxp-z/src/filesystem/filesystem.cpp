@@ -41,6 +41,7 @@
 #include <dirent.h>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stack>
 #include <stdint.h>
 #include <stdio.h>
@@ -606,6 +607,7 @@ static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
 struct ListDirEnumData
 {
 	std::vector<std::string> *out;
+	std::set<std::string> *seen;
 	bool utf8;
 };
 
@@ -617,11 +619,16 @@ static PHYSFS_EnumerateCallbackResult listDirEnumCB(void *d, const char *,
 
 	if (data.utf8 && fsHasNonAscii(name) && !fsIsValidUtf8(name)) {
 		std::string decoded;
-		if (fsGbkToUtf8(name, decoded))
+		if (fsGbkToUtf8(name.c_str(), decoded))
 			name = decoded;
 	}
 
-	data.out->push_back(name);
+	/* PhysFS enumerates every mount without deduplicating, and the shell
+	 * extracts a few bootstrap files into the cwd that also exist in the
+	 * archive: keep the first (highest-priority mount) spelling only. */
+	if (data.seen->insert(name).second)
+		data.out->push_back(name);
+
 	return PHYSFS_ENUM_OK;
 }
 
@@ -782,8 +789,10 @@ void FileSystem::listDir(const char *path, std::vector<std::string> &out) {
         }
 
         if (ok) {
+            std::set<std::string> seen;
             ListDirEnumData data;
             data.out = &out;
+            data.seen = &seen;
             data.utf8 = p->utf8Aliases;
             ok = PHYSFS_enumerate(dir.c_str(), listDirEnumCB, &data) != 0;
         }

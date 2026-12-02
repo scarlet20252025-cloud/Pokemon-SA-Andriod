@@ -86,7 +86,7 @@
 | 检查点 | 结论 |
 |---|---|
 | texture/FBO 上限 | `GLState::Caps` 取 `GL_MAX_TEXTURE_SIZE`（`glstate.cpp:92`），允许 `maxTextureSize` 覆盖；`texPool` 按该值切页（`texpool.cpp:129`）；`Tilemap` atlas 也按它切（`tilemap.cpp:436`） |
-| mega surface | 超过 `maxTexSize` 的 `Bitmap` 走 SDL_Surface（系统内存，`bitmap.cpp:583/644`），不建 GL 纹理。**风险是内存**：极限设备 4096 上限时一张 5000² 图 = 100 MB 常驻；`ensureNonMega()` 的操作会抛 `Operation not supported for mega surfaces`（P2-9） |
+| mega surface | 超过 `maxTexSize` 的 `Bitmap` 走 SDL_Surface（系统内存，`bitmap.cpp:605/666`），不建 GL 纹理。**风险是内存**：极限设备 4096 上限时一张 5000² 图 = 100 MB 常驻；`ensureNonMega()` 的操作会抛 `Operation not supported for mega surfaces`（P2-9） |
 | 非 2 次幂 | `Plane` 的 REPEAT 由 `gl.npot_repeat` 守卫（`plane.cpp:321`；该标志在 `gl-fun.cpp:206` 只在 GLES3 或 `OES_texture_npot` 时置位）→ GLES2 无扩展时不会用非法组合，只是滚动退化为 CLAMP |
 | blit | `gl-meta.cpp:134` `HAVE_NATIVE_BLIT` 为空时走 SimpleShader 四角落回退；`main.cpp:594` 在 `enableBlitting=false` 时主动置空指针 → 不是空指针调用 |
 | 横竖屏切换 | 壳锁 Landscape（`main.cpp:325`）。我们的 `checkResize`（`graphics.cpp:957-1030`）**每帧**查 `SDL_GetWindowSize` + `SDL_GL_GetDrawableSize`，按面积取大者。旋转瞬间两者面积可能相同（2400×1080 vs 1080×2400），tie-break 取 drawable：若 drawable 落后一帧会拿到旧朝向（P2-10，需真机） |
@@ -135,33 +135,33 @@
 
 | # | 位置（文件:行） | 问题 | 级别 | 证据 | 建议修复 |
 |---|---|---|---|---|---|
-| P0-1 | `bitmap.cpp:496-500` | GIF 超限分支 `throw new Exception(...)` 抛的是 `Exception*`，而全树都是 `catch (const Exception&)` → 接不住，异常逃逸触发 `std::terminate()`（SIGABRT）。且 `p = new BitmapPrivate(this)` 已先执行，异常路径泄漏 gif 与 p | **P0** | 全树唯一一处 `throw new`（grep `throw new ` 只此一行）；`Exception` 按值抛出是 mkxp 的约定 | ✅ 已修：`throw Exception`；判界 `>=` 改 `>`（等于上限本身合法）；检查移到 `new BitmapPrivate` 之前并 `gif_finalise` |
-| P1-1 | `filesystem.cpp:1322` `openReadEnumCB` | GBK 别名命中后按**请求目录的大小写**拼路径；PhysFS 区分大小写，`graphics/faces/坂木.png` 找不到 `Graphics/Faces/坂木.png` | **P1** | 旧代码 `fullPath = data.origDir + "/" + filename`；pathCache 存在的唯一理由就是这种大小写不一致 | ✅ 已修：改走 `pathTrans` 还原目录；失败再回落 origDir |
-| P1-2 | `filesystem.cpp:506` `fsResolveDirAlias` | 别名只解析 basename，**非 ASCII 目录**（GBK 目录名）永远失败（docs/11 §3 风险 #1） | **P1**（通用）/ P2（本包实测无非 ASCII 目录） | 旧 `fsResolveUtf8Alias` 直接 `PHYSFS_enumerate(dir)`，dir 是 UTF-8 请求字节 | ✅ 已修：逐段解析目录（literal → 大小写/GBK 枚举），`openReadRaw`/`exists` 同时受益 |
+| P0-1 | `bitmap.cpp:493-511` | GIF 超限分支 `throw new Exception(...)` 抛的是 `Exception*`，而全树都是 `catch (const Exception&)` → 接不住，异常逃逸触发 `std::terminate()`（SIGABRT）。且 `p = new BitmapPrivate(this)` 已先执行，异常路径泄漏 gif 与 p | **P0** | 全树唯一一处 `throw new`（grep `throw new ` 只此一行）；`Exception` 按值抛出是 mkxp 的约定 | ✅ 已修：`throw Exception`；判界 `>=` 改 `>`（等于上限本身合法）；检查移到 `new BitmapPrivate` 之前并 `gif_finalise` |
+| P1-1 | `filesystem.cpp:1424` `openReadEnumCB` | GBK 别名命中后按**请求目录的大小写**拼路径；PhysFS 区分大小写，`graphics/faces/坂木.png` 找不到 `Graphics/Faces/坂木.png` | **P1** | 旧代码 `fullPath = data.origDir + "/" + filename`；pathCache 存在的唯一理由就是这种大小写不一致 | ✅ 已修：改走 `pathTrans` 还原目录；失败再回落 origDir |
+| P1-2 | `filesystem.cpp:543` `fsResolveDirAlias` | 别名只解析 basename，**非 ASCII 目录**（GBK 目录名）永远失败（docs/11 §3 风险 #1） | **P1**（通用）/ P2（本包实测无非 ASCII 目录） | 旧 `fsResolveUtf8Alias` 直接 `PHYSFS_enumerate(dir)`，dir 是 UTF-8 请求字节 | ✅ 已修：逐段解析目录（literal → 大小写/GBK 枚举），`openReadRaw`/`exists` 同时受益 |
 | P1-3 | `filesystem-binding.cpp:132` `fileIntClose` | 二次 `close` 抛 `No instance data`（`getPrivateData` 在 NULL 上 raise）；`IO#close` 应为幂等 | **P1** | `getPrivateData` 的 `if (!c) raiseRbExc(...)`（`binding-util.h:199-208`）；游戏脚本 `ensure` 里常见重复 close | ✅ 已修：直接读 `RTYPEDDATA_DATA`，NULL 直接返回 nil |
 | P2-1 | `DeployActivity.java:273` + `zipassetio.h:53` | native 只 `dup()`、不持有基 fd 的所有权；若壳在挂载后关闭/重发 fd（目前 `onDestroy` 不关，安全），`fingerprint()` 会失败 → 磁盘 pathCache 静默退化为每次全扫 | P2 | `clearAssetZipFd()` 在 `attachAssetZipFd()` 开头调用；契约写在 Java 注释里 | 保持“挂载后不再 attach”；或 native 在 `set()` 时自己 `dup()` 一份并负责关闭 |
 | P2-2 | `zipassetio.h:119` `probe` | `offset+length` 用 64 位加法判界，恶意/损坏的 Java 值可溢出绕过 | P2 | 旧代码 `(int64_t)st.st_size < offset + length` | ✅ 已修：改减法判界 |
-| P2-3 | `filesystem.cpp:955` `pathCacheComputeStamp` | cwd 里若有残留真 `game.zip`，`stat` 会哈希残留文件而不是 APK → APK 更新后 stamp 仍命中，pathCache 可能是旧的 | P2 | `zipasset::isMountPath()` 修复前不存在；`PHYSFS_getSearchPath` 返回 mount 路径 | ✅ 已修：虚拟挂载优先 `fingerprint()`，并记录 mount 名 |
+| P2-3 | `filesystem.cpp:1054` `pathCacheComputeStamp` | cwd 里若有残留真 `game.zip`，`stat` 会哈希残留文件而不是 APK → APK 更新后 stamp 仍命中，pathCache 可能是旧的 | P2 | `zipasset::isMountPath()` 修复前不存在；`PHYSFS_getSearchPath` 返回 mount 路径 | ✅ 已修：虚拟挂载优先 `fingerprint()`，并记录 mount 名 |
 | P2-4 | `alstream.cpp:187/440` | `procFrames` 跨线程非原子读写 → 32 位 ABI 上 `bgm_pos` 可能撕裂 | P2 | 写在线程、读在 RGSS 线程，无 atomic | 改 `std::atomic<uint64_t>`（仅 arm64 时无实际影响，可不改） |
 | P2-5 | `soundemitter.cpp:134-150` | 6 个 SE 源全忙时抢占最低优先级源，密集音效被截断 | P2 | `SESourceCount` 默认 6；找不到空闲源时 `i=0` | 需要时调大 `SESourceCount`（配置项已存在） |
 | P2-6 | `eventthread.cpp:610-635` | 只有 `WILLENTERBACKGROUND` 且平台支持 `ALC_SOFT_pause_device` 时暂停音频；无音频焦点瞬断处理，`FOCUS_LOST` 只重置输入 | P2（需真机） | `HAVE_ALC_DEVICE_PAUSE` 宏守卫；无 AUDIOFOCUS 相关代码 | 真机验证来电/通知后 BGM；必要时监听 Java 音频焦点并 pause/resume |
 | P2-7 | `font.cpp:41-56` | 内置字体是 Liberation Sans，Android 未定义 `MKXPZ_CJK_FONT` → 空 family 的中文文本是豆腐块 | P2（需真机） | 全树 grep `MKXPZ_CJK_FONT` 只有 `#ifndef` 两处，构建文件无定义 | 若发现豆腐块：`APP_CFLAGS += -DMKXPZ_CJK_FONT` 或让脚本显式指定 CJK 字体 |
 | P2-8 | `font.cpp:206` | 字号硬编码 `size*0.90f`，不读 fork 的 `fontScale` | P2 | docs/01：主字体 unitsPerEM=1200 → 0.9 才对；本包恰好正确 | 若上游跟 fork 对齐，加 `fontScale` 配置；当前不要动 |
-| P2-9 | `bitmap.cpp:583/644` | 超 `maxTexSize` 的位图转 mega surface（系统内存），大图可 OOM；`ensureNonMega()` 的操作会抛异常 | P2（需真机） | `maxTexSize` 在低端 GLES2 常见 4096 | 审计游戏素材尺寸；必要时调 `maxTextureSize` 或拆分素材 |
+| P2-9 | `bitmap.cpp:605/666` | 超 `maxTexSize` 的位图转 mega surface（系统内存），大图可 OOM；`ensureNonMega()` 的操作会抛异常 | P2（需真机） | `maxTexSize` 在低端 GLES2 常见 4096 | 审计游戏素材尺寸；必要时调 `maxTextureSize` 或拆分素材 |
 | P2-10 | `graphics.cpp:957-1030` | `checkResize` 每帧 `SDL_GL_GetDrawableSize`（EGL query），与事件线程的 surface 重配并发；旋转时窗口/drawable 面积相同的 tie-break 取 drawable | P2（需真机） | 我们的 Android 首帧修复；`SDL_GL_GetDrawableSize` 在 Android 走 EGL | 真机看旋转/首帧；若掉帧，改成“posted 时查 + 每 N 帧兜底” |
 | P2-11 | `PksaImmersive.java:150` | `setDecorFitsSystemWindows(false)` + 全屏，无 display-cutout 避让；横屏刘海可能压 UI 边缘 | P2（需真机） | 代码里无 `DisplayCutout`/insets listener | 真机看刘海位置；必要时给游戏画面加安全区内缩 |
 | P2-12 | `gl-util.h:184-206` / `glstate.cpp:92` | 分配 TEXFBO 后不查 `glCheckFramebufferStatus`；大 FBO 分配失败时静默不完整 | P2 | `TEXFBO::linkFBO` 只 `FramebufferTexture2D` | 在 `allocEmpty` 后加 `GL_FRAMEBUFFER_COMPLETE` 检查并抛明确异常 |
-| P2-13 | `filesystem-binding.cpp:385-401` | FileInt 只覆盖一组方法；`gets/readline/each_line/readpartial` 等继承 IO 的 fd 实现会抛 `IOError` | P2 | FileInt < IO，fd 为 -1 | 按需补 `gets/readline`；先真机确认游戏没调用 |
-| P2-14 | `filesystem.cpp:1200-1250`（排除规则） | `Save/`、`截图/` 不进 stamp 也不重建 `fileLists`；**运行期新增**的文件对 `openRead` 不可见 | P2 | `fileLists` 只在 boot 建/从 pathCache 重建 | 存档走原生 File 不受影响；若将来用 Bitmap 读运行时文件，需手动刷新 cache |
+| P2-13 | `filesystem-binding.cpp:414-430` | FileInt 只覆盖一组方法；`gets/readline/each_line/readpartial` 等继承 IO 的 fd 实现会抛 `IOError` | P2 | FileInt < IO，fd 为 -1 | 按需补 `gets/readline`；先真机确认游戏没调用 |
+| P2-14 | `filesystem.cpp:967-1035`（排除规则） | `Save/`、`截图/` 不进 stamp 也不重建 `fileLists`；**运行期新增**的文件对 `openRead` 不可见 | P2 | `fileLists` 只在 boot 建/从 pathCache 重建 | 存档走原生 File 不受影响；若将来用 Bitmap 读运行时文件，需手动刷新 cache |
 | P2-15 | `filesystem-binding.cpp:103-118` | 无参 `read` 时 `length` 可能为负 → `rb_str_new(0, 负数)` 抛 `ArgumentError` | P2 | `end<0` 时 `end = ops->size(ops)` 仍可能 -1 | `if (length < 0) length = 0;` |
 | P2-16 | `main.cpp:371` | `GetStaticFieldID` 未判空；壳若改名 `GAME_PATH` 会以 NULL fieldID 调 `GetStaticObjectField` | P2 | 无 `if (!fIDGamePath)`；`readZipAssetFd` 有判空可对照 | 加判空 + `ExceptionClear` + 明确报错 |
 | P2-17 | `main.cpp:698-712` | 卡死脚本 10 s 未 ack：不杀线程，随后销毁 GL context/window | P2 | 上游逻辑，未改 | 保持现状（Android 上无法安全 kill 线程）；记录为已知退出路径 |
-| P2-18 | `filesystem.cpp:661` `addZipAsset` | `PHYSFS_mountIo` 对重名 mount 直接返回 1（不挂载、不消费 io）→ 重载场景会泄漏 io 并误标 `mounted()` | P2（当前不可达） | `physfs.c:1760` `if (strcmp(fname,i->dirName)==0) return 1` | 若将来支持重载：先 `PHYSFS_unmount` 或用唯一 name |
-| P2-19 | `filesystem.cpp:1106` `pathCacheSaveDisk` | `uint16` 截断后才判 `<=512`，超长路径会写坏条目且 stamp 查不出 | P2 | 旧代码先 `static_cast<uint16_t>` 再比较 | ✅ 已修：先按 `size_t` 判长度 |
+| P2-18 | `filesystem.cpp:724` `addZipAsset` | `PHYSFS_mountIo` 对重名 mount 直接返回 1（不挂载、不消费 io）→ 重载场景会泄漏 io 并误标 `mounted()` | P2（当前不可达） | `physfs.c:1760` `if (strcmp(fname,i->dirName)==0) return 1` | 若将来支持重载：先 `PHYSFS_unmount` 或用唯一 name |
+| P2-19 | `filesystem.cpp:1205` `pathCacheSaveDisk` | `uint16` 截断后才判 `<=512`，超长路径会写坏条目且 stamp 查不出 | P2 | 旧代码先 `static_cast<uint16_t>` 再比较 | ✅ 已修：先按 `size_t` 判长度 |
 | P2-20 | `zipassetio.h:194` `ioRead` | `len` 强转 `int64` 后比较，>INT64_MAX 时变负绕过钳制 | P2 | 旧代码 `if ((int64_t)len > avail)` | ✅ 已修：无符号比较 |
 | P2-21 | `binding-mri.cpp:981+` shim / Ruby `Dir` | zip 模式下 `Dir.glob`/`Dir.entries` 走真实 FS → 返回空；音乐盒自定义 BGM、语音文件扫描**静默降级** | P2 | docs/11 风险 #2；docs/16 §8 草案 | ✅ 已修（引擎侧）：新增 `System.listdir`；脚本侧 `tools/pksa_android_compat.rb` 已有「有则真枚举、无则空数组」 |
 | — | `zipassetio.h:264` `ioDuplicate` | 审计确认**无问题**：dup + 独立 pos，zip archiver 会绝对 seek | — | `zip.c:1515-1525` `zip_get_io()` | — |
-| — | `filesystem.cpp:661` mount 失败 destroy | 审计确认**无 double free**：PhysFS 3.2 在调用方提供 io 时失败不销毁 | — | `physfs.c` `openDirectory()` 尾部 `if ((!retval) && (created_io)) io->destroy(io);` | — |
+| — | `filesystem.cpp:724` mount 失败 destroy | 审计确认**无 double free**：PhysFS 3.2 在调用方提供 io 时失败不销毁 | — | `physfs.c` `openDirectory()` 尾部 `if ((!retval) && (created_io)) io->destroy(io);` | — |
 | — | `plane.cpp:321` NPOT repeat | 审计确认**有守卫**，GLES2 无 `OES_texture_npot` 时不会用非法组合 | — | `gl-fun.cpp:206` | — |
 
 ---
@@ -198,7 +198,7 @@ CI：`Engine arm64 drop-in (SAplay)`，`push` 触发，见 §7 回填。
 
 | 项 | 约定 |
 |---|---|
-| 返回 | 该目录**直系子项**名字数组（文件、目录都有；不含路径、不含 `.`/`..`）；顺序为 PhysFS 目录树顺序（稳定） |
+| 返回 | 该目录**直系子项**名字数组（文件、目录都有；不含路径、不含 `.`/`..`）；顺序为 PhysFS 目录树顺序（稳定）；**跨 mount 去重**（cwd 优先——壳会把 15 个 bootstrap 根文件同时放进 cwd 和 zip，不去重会让根目录 glob 出现重复项） |
 | 编码 | UTF-8。zip 条目名若是**合法 UTF-8** 原样返回（保护带 UTF-8 flag 的条目）；否则按 GBK→UTF-8 解码（复用 `fsGbkToUtf8` 的 memoize，失败则保留原始字节） |
 | 路径 | 接受 `/` 分隔；经 `normalize()`（`\`→`/`、去掉 `.` 段）；大小写不一致或 GBK 目录名先经 `fsResolveDirAlias` 逐段解析 |
 | 失败 | 不存在 / 是文件 / 枚举失败 → `[]`（不抛异常，脚本可安全 `rescue`） |
