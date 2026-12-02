@@ -117,7 +117,8 @@ jobs:
       - name: Verify drop-in contract
         working-directory: ${{ env.ENGINE }}
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          exec > >(tee verify.log) 2>&1
           LIB=dist/libs/arm64-v8a
           test -f "$LIB/libmkxp-z.so"
           test -f "$LIB/libruby.so"
@@ -157,6 +158,14 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/check_dropin_symbols.py" \
             --exports "$GITHUB_WORKSPACE/vendor/saplay-exports" \
             --undefined "$GITHUB_WORKSPACE/nm-undefined-image.txt"
+
+      - name: Upload verify log (diagnostics)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-log
+          path: ${{ env.ENGINE }}/verify.log
+          retention-days: 7
 
       - name: Upload drop-in pair
         uses: actions/upload-artifact@v4
