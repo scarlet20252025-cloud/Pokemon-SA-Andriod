@@ -543,6 +543,10 @@ static bool fsResolveComponent(const std::string &parent,
  * the alias fallback path, i.e. after the plain lookup already failed. */
 static bool fsResolveDirAlias(const std::string &dir, std::string &out)
 {
+	/* PERF/COMPAT: alias rewrite disabled (it broke normal ASCII path
+	 * resolution: title menu/input failed). Exact path only. */
+	out = dir;
+	return true;
 	out.clear();
 	if (dir.empty())
 		return true;
