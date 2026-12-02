@@ -125,10 +125,15 @@ jobs:
           test -f "$LIB/libruby.so"
           test -f "$LIB/libSDL2_image.so"
           # Android packages only "libruby.so": SONAME must not be versioned.
-          llvm-readelf -d "$LIB/libruby.so" | grep -q 'Library soname: \[libruby.so\]'
+          # (Capture first: `readelf | grep -q` can EPIPE readelf and, under
+          #  pipefail, abort this whole step with EX_IOERR before later gates.)
+          llvm-readelf -d "$LIB/libruby.so" > soname.txt
+          grep -q 'Library soname: \[libruby.so\]' soname.txt
           # 16 KB ELF alignment (Android 15+ 16 KB page devices).
           for so in "$LIB/libmkxp-z.so" "$LIB/libruby.so" "$LIB/libSDL2_image.so"; do
-            align=$(llvm-readelf -lW "$so" | awk '/LOAD/ {print $NF; exit}')
+            # awk must consume all of readelf's output; an early `exit` closes
+            # the pipe and readelf dies with EX_IOERR (observed: step exit 74).
+            align=$(llvm-readelf -lW "$so" | awk '/LOAD/ { if (a == "") a = $NF } END { print a }')
             echo "$so align=$align"
             [ "$align" = "0x4000" ] || [ "$align" = "0x10000" ] || { echo "::error::$so not 16 KB aligned"; exit 1; }
           done
@@ -151,7 +156,8 @@ jobs:
           # and every undefined symbol resolves against stock SDL2/system libs.
           llvm-readelf -d "$LIB/libSDL2_image.so" | grep NEEDED | tee needed-image.txt
           if grep -q 'libwebp' needed-image.txt; then echo '::error::libwebp must be static'; exit 1; fi
-          llvm-nm -D --defined-only "$LIB/libSDL2_image.so" | grep -q 'IMG_LoadWEBP_RW'
+          llvm-nm -D --defined-only "$LIB/libSDL2_image.so" > image-defined.txt
+          grep -q 'IMG_LoadWEBP_RW' image-defined.txt
           sz=$(stat -c%s "$LIB/libSDL2_image.so")
           echo "libSDL2_image.so size=$sz (stock stb-only: 264848)"
           [ "$sz" -gt 350000 ] || { echo "::error::libSDL2_image.so too small — webp not linked?"; exit 1; }
