@@ -24,6 +24,7 @@
 
 #include <SDL_rwops.h>
 #include <string>
+#include <vector>
 
 #include "filesystemImpl.h"
 
@@ -52,6 +53,13 @@ public:
      * folder is a mounted zip (SA drop-in overlay, docs/11). Off by default
      * so extracted-directory behavior stays upstream-identical. */
     void setUtf8Aliases(bool enable);
+
+    /* Direct children of `path` in the virtual filesystem, names only
+     * (docs/14 §4.1). Archive entries that are not valid UTF-8 are decoded
+     * from GBK; anything missing/not a directory yields an empty vector.
+     * Used by the System.listdir binding so Dir.glob-style script code can
+     * enumerate a zip mount. */
+    void listDir(const char *path, std::vector<std::string> &out);
 
 	/* Call these after the last 'addPath()'.
 	 * diskCache: persist the case-fold map to the game dir's parent

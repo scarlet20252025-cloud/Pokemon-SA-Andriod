@@ -326,6 +326,43 @@ static bool fsHasNonAscii(const std::string &s)
 	return false;
 }
 
+/* Strict-enough UTF-8 check, used to tell a UTF-8 archive name (valid
+ * sequence) from a raw GBK one (usually invalid). Overlongs / surrogates are
+ * not rejected: the only decision here is "decode as GBK or keep as is". */
+static bool fsIsValidUtf8(const std::string &s)
+{
+	const unsigned char *p = reinterpret_cast<const unsigned char *>(s.data());
+	const size_t n = s.size();
+
+	size_t i = 0;
+	while (i < n) {
+		const unsigned char c = p[i];
+		size_t len;
+
+		if (c < 0x80) {
+			++i;
+			continue;
+		} else if ((c & 0xe0) == 0xc0) {
+			len = 2;
+		} else if ((c & 0xf0) == 0xe0) {
+			len = 3;
+		} else if ((c & 0xf8) == 0xf0) {
+			len = 4;
+		} else {
+			return false;
+		}
+
+		if (i + len > n)
+			return false;
+		for (size_t k = 1; k < len; ++k)
+			if ((p[i + k] & 0xc0) != 0x80)
+				return false;
+		i += len;
+	}
+
+	return true;
+}
+
 /* Decode one name from GBK (CP936). Returns false when libiconv is missing
  * or the bytes are not valid GBK; callers then simply keep the raw name.
  * Results are memoized: a single Chinese asset lookup can walk hundreds of
@@ -562,6 +599,32 @@ static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
 	return true;
 }
 
+/* ---- Directory listing for the System.listdir binding (docs/14 §4.1) ----
+ * PhysFS enumerates direct children. Archive names are raw bytes: UTF-8 ones
+ * (valid sequence) are returned untouched, GBK ones are decoded so Ruby gets
+ * a usable UTF-8 string. */
+struct ListDirEnumData
+{
+	std::vector<std::string> *out;
+	bool utf8;
+};
+
+static PHYSFS_EnumerateCallbackResult listDirEnumCB(void *d, const char *,
+                                                    const char *fname)
+{
+	ListDirEnumData &data = *static_cast<ListDirEnumData *>(d);
+	std::string name(fname);
+
+	if (data.utf8 && fsHasNonAscii(name) && !fsIsValidUtf8(name)) {
+		std::string decoded;
+		if (fsGbkToUtf8(name, decoded))
+			name = decoded;
+	}
+
+	data.out->push_back(name);
+	return PHYSFS_ENUM_OK;
+}
+
 struct FileSystemPrivate {
   /* Maps: lower case full filepath,
    * To:   mixed case full filepath */
@@ -698,6 +761,42 @@ void FileSystem::removePath(const char *path, bool reload) {
 
 void FileSystem::setUtf8Aliases(bool enable) {
     p->utf8Aliases = enable;
+}
+
+void FileSystem::listDir(const char *path, std::vector<std::string> &out) {
+    out.clear();
+
+    bool ok = false;
+    std::string norm = normalize(path ? path : "", false, false);
+    if (norm == ".")
+        norm.clear();
+
+    if (path) {
+        std::string dir = norm;
+        if (p->utf8Aliases) {
+            /* Resolve wrong-case / GBK directory components before
+             * enumerating; a missing directory simply leaves out empty. */
+            ok = fsResolveDirAlias(norm, dir);
+        } else {
+            ok = true;
+        }
+
+        if (ok) {
+            ListDirEnumData data;
+            data.out = &out;
+            data.utf8 = p->utf8Aliases;
+            ok = PHYSFS_enumerate(dir.c_str(), listDirEnumCB, &data) != 0;
+        }
+    }
+
+    if (!ok)
+        out.clear();
+
+#ifdef __ANDROID__
+    /* docs/14 §4.1: always log, success or not, for the on-device criteria. */
+    __android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+                        "listdir %s -> %d", path ? path : "", (int) out.size());
+#endif
 }
 
 struct CacheEnumData {

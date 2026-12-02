@@ -374,6 +374,35 @@ RB_METHOD(systemPhysOpenRead) {
     return fileIntForPath(RSTRING_PTR(path), true);
 }
 
+/* SA drop-in zip mount (docs/14 §4.1): directory listing for the
+ * FileTest/File.open/Dir.glob shim. Returns the direct child names (files and
+ * directories, no path) as UTF-8 strings; a missing path, a file, or a broken
+ * archive yields []. FileSystem::listDir() does the GBK decoding and the
+ * wrong-case directory resolution, and logs every call as
+ * "PKSA-Deploy: listdir <path> -> N". */
+RB_METHOD(systemListDir) {
+    RB_UNUSED_PARAM;
+    VALUE path;
+    rb_get_args(argc, argv, "o", &path RB_ARG_END);
+    SafeStringValue(path);
+
+    std::vector<std::string> names;
+    shState->fileSystem().listDir(RSTRING_PTR(path), names);
+
+    VALUE ary = rb_ary_new_capa(static_cast<long>(names.size()));
+    for (size_t i = 0; i < names.size(); ++i) {
+#if RAPI_FULL > 187
+        rb_ary_push(ary, rb_utf8_str_new(names[i].data(),
+                                         static_cast<long>(names[i].size())));
+#else
+        rb_ary_push(ary, rb_str_new(names[i].data(),
+                                    static_cast<long>(names[i].size())));
+#endif
+    }
+
+    return ary;
+}
+
 void fileIntBindingInit() {
     VALUE klass = rb_define_class("FileInt", rb_cIO);
 #if RAPI_FULL > 187
@@ -417,4 +446,5 @@ void fileIntBindingInit() {
     VALUE sysmod = rb_define_module("System");
     _rb_define_module_function(sysmod, "exists?", systemPhysExists);
     _rb_define_module_function(sysmod, "open_read", systemPhysOpenRead);
+    _rb_define_module_function(sysmod, "listdir", systemListDir);
 }

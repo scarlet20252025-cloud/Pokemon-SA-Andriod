@@ -491,13 +491,26 @@ Bitmap::Bitmap(const char *filename)
     }
     
     if (handler.gif) {
-        p = new BitmapPrivate(this);
-        
-        if (handler.gif->width >= (uint32_t)glState.caps.maxTexSize || handler.gif->height > (uint32_t)glState.caps.maxTexSize)
+        if (handler.gif->width > (uint32_t)glState.caps.maxTexSize ||
+            handler.gif->height > (uint32_t)glState.caps.maxTexSize)
         {
-            throw new Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
-                                handler.gif->width, handler.gif->height, glState.caps.maxTexSize, glState.caps.maxTexSize);
+            /* `throw Exception`, not `throw new Exception`: every catch site
+             * catches `const Exception&`, so a thrown pointer would escape to
+             * std::terminate() (SIGABRT) instead of a catchable error.
+             * Release the decoded frames before unwinding: the handler has no
+             * destructor and p is not allocated yet. */
+            const int gifW = (int) handler.gif->width;
+            const int gifH = (int) handler.gif->height;
+            gif_finalise(handler.gif);
+            delete handler.gif;
+            handler.gif = 0;
+            delete[] handler.gif_data;
+            handler.gif_data = 0;
+            throw Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
+                            gifW, gifH, glState.caps.maxTexSize, glState.caps.maxTexSize);
         }
+
+        p = new BitmapPrivate(this);
         
         if (handler.gif->frame_count == 1) {
             TEXFBO texfbo;
