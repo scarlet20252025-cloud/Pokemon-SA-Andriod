@@ -172,8 +172,12 @@ RB_METHOD(fileIntPos) {
 }
 
 RB_METHOD(fileIntSetPos) {
-    long long pos = 0;
-    rb_get_args(argc, argv, "L", &pos RB_ARG_END);
+    /* mkxp's custom rb_get_args only supports o/S/s/z/f/i/b/n (see
+     * binding-util.cpp); "L" raised rb_eFatal "invalid argument specifier L".
+     * Take a VALUE and use NUM2LL so offsets > 2 GB stay possible. */
+    VALUE posVal;
+    rb_get_args(argc, argv, "o", &posVal RB_ARG_END);
+    long long pos = NUM2LL(posVal);
 
     SDL_RWops *ops = getPrivateData<SDL_RWops>(self);
     if (pos < 0 || SDL_RWseek(ops, pos, SEEK_SET) < 0)
@@ -183,9 +187,10 @@ RB_METHOD(fileIntSetPos) {
 }
 
 RB_METHOD(fileIntSeek) {
-    long long offset = 0;
+    VALUE offsetVal;
     int whence = 0;
-    rb_get_args(argc, argv, "L|i", &offset, &whence RB_ARG_END);
+    rb_get_args(argc, argv, "o|i", &offsetVal, &whence RB_ARG_END);
+    long long offset = NUM2LL(offsetVal);
 
     int sdlWhence = SEEK_SET;
     if (whence == 1)
