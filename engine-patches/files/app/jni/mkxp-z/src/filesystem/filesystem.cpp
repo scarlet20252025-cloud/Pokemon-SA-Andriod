@@ -1046,7 +1046,21 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
     file = delim + 1;
     dir = buffer;
   }
-  OpenReadEnumData data(handler, file, len + buffer - delim - !root,
+  size_t fileN = len + buffer - delim - !root;
+  /* slim packs ship WebP in place of PNG, but RGSS/Essentials frequently
+   * request an explicit raster extension ("x.png"). Match by basename so
+   * such a request resolves to the same-named ".webp" asset (the enum
+   * callback accepts any extension once the basename prefix matches). */
+  {
+    const char *dot = strrchr(file, '.');
+    if (dot && dot != file) {
+      const char *e = dot + 1;
+      if (!strcmp(e, "png") || !strcmp(e, "jpg") || !strcmp(e, "jpeg") ||
+          !strcmp(e, "bmp") || !strcmp(e, "gif"))
+        fileN = (size_t)(dot - file);
+    }
+  }
+  OpenReadEnumData data(handler, file, fileN,
                         p->havePathCache ? &p->pathCache : 0);
 
   if (p->havePathCache) {
