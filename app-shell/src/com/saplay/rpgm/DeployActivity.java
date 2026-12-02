@@ -158,10 +158,13 @@ public class DeployActivity extends Activity {
                         if (ZIP_MOUNT_IO && !skipFd) {
                             try {
                                 if (attachAssetZipFd()) {
+                                    // Arm immediately after the handoff: a
+                                    // crash during bootstrap extraction must
+                                    // also fall back to copy next launch.
+                                    armFdAttempt(fdAttemptFlag);
                                     try {
                                         extractBootstrap(target);
                                         enableZipMount(target, true);
-                                        armFdAttempt(fdAttemptFlag);
                                         deleteStaleZip(zip);
                                         fdOk = true;
                                         gamePath = target;
