@@ -158,8 +158,8 @@ struct SharedStatePrivate
 
 		if (zipAssetMount) {
 			fileSystem.addPath(".");
-			if (fileSystem.addZipAsset("game.zip")) {
-				zipasset::markMounted();
+			const bool mounted = fileSystem.addZipAsset("game.zip");
+			if (mounted) {
 				/* Saves/patches must still land on real storage, never in the
 				 * APK. "." is the writable cwd (files/game). */
 				if (!PHYSFS_setWriteDir(".")) {
@@ -186,6 +186,26 @@ struct SharedStatePrivate
 			/* Zip entries are GBK-named in the author's package; enable the
 			 * UTF-8 request alias fallback only in zip modes (docs/11). */
 			fileSystem.setUtf8Aliases(true);
+
+			/* Hard end-to-end invariant: a mounted archive without the script
+			 * database is useless ("Unable to open Data/Scripts.rxdata"). Fail
+			 * closed and keep the attempt marker so the next launch falls back
+			 * instead of booting into the title with no data. */
+			if (mounted) {
+				PHYSFS_File *scripts = PHYSFS_openRead("Data/Scripts.rxdata");
+				if (!scripts) {
+					FILE *flag = fopen(".pksa_fd_attempt", "wb");
+					if (flag)
+						fclose(flag);
+					PKSA_LOGE("ZIPFD mount ok but Data/Scripts.rxdata unreadable; failing closed");
+					throw Exception(Exception::PHYSFSError,
+						"zipMountIo: mounted APK asset but Data/Scripts.rxdata is missing");
+				}
+				PHYSFS_close(scripts);
+				/* All init checks passed; main.cpp disarms the shell marker
+				 * after SharedState::initInstance() returns. */
+				zipasset::markMounted();
+			}
 		} else if (gameFolderIsArchive) {
 			fileSystem.addPath(".");
 			fileSystem.addPath(config.gameFolder.c_str());

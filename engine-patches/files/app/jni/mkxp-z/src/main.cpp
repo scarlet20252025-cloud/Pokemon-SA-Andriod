@@ -450,9 +450,11 @@ int main(int argc, char *argv[])
 	 * GAME_PATH keeps the docs/11 copy path above. */
 	if (conf.zipMountIo) {
 		if (!conf.zipMount) {
-			Debug() << "zipAsset: \"zipMountIo\" ignored (\"zipMount\" is false)";
+			__android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+				"ZIPFD native: zipMountIo ignored (zipMount=false)");
 		} else if (!g_zipGamePath.empty()) {
-			Debug() << "zipAsset: \"zipMountIo\" ignored (GAME_PATH is a real archive)";
+			__android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+				"ZIPFD native: zipMountIo ignored (GAME_PATH is a real archive)");
 		} else {
 			JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
 			jobject activity = (jobject) SDL_AndroidGetActivity();
@@ -482,6 +484,11 @@ int main(int argc, char *argv[])
 			        << "offset" << (long long) offset
 			        << "length" << (long long) length;
 		}
+	} else if (conf.zipMount) {
+		/* Never leave the absence of a ZIPFD line ambiguous: a shell that
+		 * requested a zip mount with zipMountIo off still gets an E log. */
+		__android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
+			"ZIPFD native: zipMountIo=false (using file mount or plain cwd)");
 	}
 #endif
 
