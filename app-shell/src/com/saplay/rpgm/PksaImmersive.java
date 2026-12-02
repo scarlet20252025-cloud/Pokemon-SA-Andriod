@@ -102,6 +102,13 @@ public final class PksaImmersive {
         if (window == null) {
             return;
         }
+        if (immersive && Build.VERSION.SDK_INT >= 24 && activity.isInMultiWindowMode()) {
+            // Split screen / freeform: the game is resized by the system and
+            // hiding the bars here would fight the window manager. MainActivity
+            // handles the layout via pushRealScreenSize().
+            Log.i(TAG, "skip: multi-window");
+            return;
+        }
         View decor = window.getDecorView();
         if (immersive) {
             // SDL's posted setWindowStyle(false) leaves this behind; while it is

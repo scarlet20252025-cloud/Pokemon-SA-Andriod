@@ -46,9 +46,10 @@ Usage
     python tools/patch_immersive.py --check    # verify, no writes
     python tools/patch_immersive.py --revert   # restore pre-patch backups
 
-The first patch run stores <file>.pksa-orig next to each patched file.  A
-guaranteed-pristine rollback is still "re-run apktool d"; --revert only undoes
-this script.
+The first patch run stores a pristine copy under work/patch-backups/ (NOT next to
+the patched file: aapt2 refuses unknown files inside res/values/, so an in-tree
+styles.xml.pksa-orig backup would break the apktool build).  A guaranteed
+rollback is still "re-run apktool d"; --revert restores these backups.
 """
 import io
 import os
@@ -58,6 +59,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "work", "saplay-decompiled")
+BACKUP_ROOT = os.path.join(ROOT, "work", "patch-backups")
 SMALI = os.path.join(WORK, "smali", "com", "saplay", "rpgm", "MainActivity.smali")
 STYLES = os.path.join(WORK, "res", "values", "styles.xml")
 
@@ -75,17 +77,31 @@ TRAMPOLINE = """\
 """
 
 FOCUS_METHOD = """\
-# PKSA: re-hide after the launch transition / return from background (docs/13).
+# PKSA: author's onWindowFocusChanged (he already re-applies immersive mode and
+# pushes the real screen size).  docs/13 documents why this must not be dropped.
 .method public onWindowFocusChanged(Z)V
     .locals 0
 
     invoke-super {p0, p1}, Lorg/libsdl/app/SDLActivity;->onWindowFocusChanged(Z)V
 
-    if-eqz p1, :pksa_focus_done
+    if-eqz p1, :cond_0
 
     invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V
 
-    :pksa_focus_done
+    :cond_0
+    if-eqz p1, :cond_1
+
+    iget-boolean p1, p0, Lcom/saplay/rpgm/MainActivity;->mSizePushedOnFocus:Z
+
+    if-nez p1, :cond_1
+
+    const/4 p1, 0x1
+
+    iput-boolean p1, p0, Lcom/saplay/rpgm/MainActivity;->mSizePushedOnFocus:Z
+
+    invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->pushRealScreenSize()V
+
+    :cond_1
     return-void
 .end method
 """
@@ -130,10 +146,23 @@ def newline_of(text):
     return "\r\n" if "\r\n" in text else "\n"
 
 
+def backup_path(path):
+    return os.path.join(BACKUP_ROOT, os.path.relpath(path, WORK))
+
+
 def backup(path):
-    bak = path + ".pksa-orig"
-    if not os.path.exists(bak):
-        shutil.copy2(path, bak)
+    """Keep a pristine copy outside the apktool tree (see module docstring)."""
+    dst = backup_path(path)
+    if not os.path.exists(dst):
+        parent = os.path.dirname(dst)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        shutil.copy2(path, dst)
+    # Clean up the in-tree backup written by the first version of this script:
+    # aapt2 fails with "invalid file path" for any extra file in res/values/.
+    legacy = path + ".pksa-orig"
+    if os.path.exists(legacy):
+        os.remove(legacy)
 
 
 def find_method(text, signature_regex):
@@ -183,26 +212,33 @@ def patch_smali():
         text = text[:span[0]] + TRAMPOLINE.replace("\n", nl) + text[span[1]:]
         notes.append("applyFullscreen: -> PksaImmersive.apply()")
 
-    # 2) onWindowFocusChanged: add if missing; otherwise make sure it re-applies.
+    # 2) onWindowFocusChanged: the author's version already re-applies immersive
+    #    mode; make sure it is present and keep its mSizePushedOnFocus logic.
     sig = r"\.method public onWindowFocusChanged\(Z\)V"
     body = method_body(text, sig)
     if not body:
         text = text.rstrip() + nl + nl + FOCUS_METHOD.replace("\n", nl)
-        notes.append("onWindowFocusChanged: added")
-    elif "applyFullscreen" not in body:
+        notes.append("onWindowFocusChanged: restored (author version)")
+    elif "mSizePushedOnFocus" not in body:
         span = find_method(text, sig)
         text = text[:span[0]] + FOCUS_METHOD.replace("\n", nl) + text[span[1]:]
-        notes.append("onWindowFocusChanged: rewritten to re-apply")
+        notes.append("onWindowFocusChanged: replaced by author version")
+    elif "applyFullscreen" not in body:
+        anchor = ("invoke-super {p0, p1}, Lorg/libsdl/app/SDLActivity;->"
+                  "onWindowFocusChanged(Z)V")
+        if anchor not in body:
+            raise SystemExit("onWindowFocusChanged has no super call; refusing to patch")
+        patched = body.replace(
+            anchor,
+            anchor + nl + nl +
+            "    if-eqz p1, :pksa_focus_skip" + nl + nl +
+            "    invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V" +
+            nl + nl + "    :pksa_focus_skip", 1)
+        span = find_method(text, sig)
+        text = text[:span[0]] + patched + text[span[1]:]
+        notes.append("onWindowFocusChanged: added applyFullscreen call")
     else:
-        fixed = body.replace(
-            "invoke-virtual {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V",
-            "invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V")
-        if fixed != body:
-            span = find_method(text, sig)
-            text = text[:span[0]] + fixed + text[span[1]:]
-            notes.append("onWindowFocusChanged: invoke-virtual -> invoke-direct")
-        else:
-            notes.append("onWindowFocusChanged: already patched")
+        notes.append("onWindowFocusChanged: already patched")
 
     # 3) onResume: create if missing, repair invoke-virtual, or add the call.
     sig = r"\.method protected onResume\(\)V"
@@ -266,6 +302,9 @@ def check():
             problems.append("applyFullscreen is not trampolined to PksaImmersive")
         if "applyFullscreen" not in method_body(text, r"\.method public onWindowFocusChanged\(Z\)V"):
             problems.append("onWindowFocusChanged does not re-apply")
+        if "mSizePushedOnFocus" not in method_body(
+                text, r"\.method public onWindowFocusChanged\(Z\)V"):
+            problems.append("onWindowFocusChanged lost the author's mSizePushedOnFocus logic")
         if "applyFullscreen" not in method_body(text, r"\.method protected onResume\(\)V"):
             problems.append("onResume does not re-apply")
         if "applyFullscreen" not in method_body(
@@ -283,12 +322,13 @@ def check():
 def revert():
     restored = []
     for path in (SMALI, STYLES):
-        bak = path + ".pksa-orig"
+        bak = backup_path(path)
         if os.path.exists(bak):
             shutil.copy2(bak, path)
             restored.append(os.path.relpath(path, ROOT))
         else:
-            print("no backup: " + os.path.relpath(path, ROOT))
+            print("no backup: " + os.path.relpath(path, ROOT)
+                  + " (re-run apktool d for a pristine tree)")
     print("reverted: " + (", ".join(restored) if restored else "nothing"))
 
 
