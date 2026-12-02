@@ -121,6 +121,34 @@ RESUME_METHOD = """\
 
 CONFIG_CALL = "    invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V"
 
+CONFIG_METHOD = """\
+# PKSA: kept alive by android:configChanges; re-apply immersive mode and push
+# the new surface size after a rotation / split-screen resize (docs/13).
+.method public onConfigurationChanged(Landroid/content/res/Configuration;)V
+    .locals 0
+
+    invoke-super {p0, p1}, Lorg/libsdl/app/SDLActivity;->onConfigurationChanged(Landroid/content/res/Configuration;)V
+
+    invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen()V
+
+%s    return-void
+.end method
+"""
+
+# Accept whatever access/static flags the decompiler emitted. The old fixed
+# "private onResume" style regex silently missed public/protected variants and
+# then appended a duplicate method, which fails assembly.
+APPLY_FULLSCREEN_RE = r"\.method[ \t]+(?:[a-z]+[ \t]+)*applyFullscreen\(\)V"
+FOCUS_RE = r"\.method[ \t]+(?:[a-z]+[ \t]+)*onWindowFocusChanged\(Z\)V"
+RESUME_RE = r"\.method[ \t]+(?:[a-z]+[ \t]+)*onResume\(\)V"
+CONFIG_RE = (r"\.method[ \t]+(?:[a-z]+[ \t]+)*"
+             r"onConfigurationChanged\(Landroid/content/res/Configuration;\)V")
+SCHEDULE_RE = (r"\.method[ \t]+(?:[a-z]+[ \t]+)*"
+               r"scheduleScreenSizePush\(\)V")
+ONCREATE_RE = r"\.method[ \t]+(?:[a-z]+[ \t]+)*onCreate\(Landroid/os/Bundle;\)V"
+MARK_CALL = ("    invoke-static {p0}, Lcom/saplay/rpgm/PksaImmersive;->"
+             "markEngineStart(Landroid/app/Activity;)V")
+
 GAME_STYLE = """\
     <style name="AppTheme.Game" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowFullscreen">true</item>
@@ -177,6 +205,16 @@ def method_body(text, signature_regex):
     return text[span[0]:span[1]] if span else ""
 
 
+def append_method(text, method, nl):
+    """Insert before `.end class` when present, else at EOF (smali usually has
+    no `.end class`; appending after the last method is valid)."""
+    block = method.replace("\n", nl)
+    marker = re.search(r"(?m)^[ \t]*\.end class[ \t]*\r?\n?", text)
+    if marker:
+        return text[:marker.start()] + block + nl + text[marker.start():]
+    return text.rstrip() + nl + nl + block
+
+
 def patch_styles():
     if not os.path.isfile(STYLES):
         raise SystemExit("styles.xml not found: " + STYLES)
@@ -202,7 +240,7 @@ def patch_smali():
     notes = []
 
     # 1) applyFullscreen -> trampoline (replace whole method, keep it private).
-    span = find_method(text, r"\.method private applyFullscreen\(\)V")
+    span = find_method(text, APPLY_FULLSCREEN_RE)
     if not span:
         raise SystemExit("applyFullscreen() not found in " + SMALI)
     body = text[span[0]:span[1]]
@@ -212,12 +250,31 @@ def patch_smali():
         text = text[:span[0]] + TRAMPOLINE.replace("\n", nl) + text[span[1]:]
         notes.append("applyFullscreen: -> PksaImmersive.apply()")
 
+    # 1b) MainActivity.onCreate: arm the fd-attempt flag exactly when a real
+    #     engine start happens. Doing it in DeployActivity's fast path would
+    #     arm a flag that an already-running engine never clears (launcher icon
+    #     while the game is in the background -> next cold start copies 1 GB).
+    span = find_method(text, ONCREATE_RE)
+    if not span:
+        notes.append("onCreate: NOT FOUND (fd arm stays on the deploy path)")
+    else:
+        body = text[span[0]:span[1]]
+        if "markEngineStart" in body:
+            notes.append("onCreate: fd arm already present")
+        else:
+            m = re.search(r"(?m)^[ \t]*\.locals[ \t]+\d+[ \t]*\r?\n", body)
+            if not m:
+                raise SystemExit("onCreate has no .locals line; refusing to patch")
+            at = span[0] + m.end()
+            text = text[:at] + MARK_CALL.replace("\n", nl) + nl + text[at:]
+            notes.append("onCreate: arm fd attempt before engine start")
+
     # 2) onWindowFocusChanged: the author's version already re-applies immersive
     #    mode; make sure it is present and keep its mSizePushedOnFocus logic.
-    sig = r"\.method public onWindowFocusChanged\(Z\)V"
+    sig = FOCUS_RE
     body = method_body(text, sig)
     if not body:
-        text = text.rstrip() + nl + nl + FOCUS_METHOD.replace("\n", nl)
+        text = append_method(text, FOCUS_METHOD, nl)
         notes.append("onWindowFocusChanged: restored (author version)")
     elif "mSizePushedOnFocus" not in body:
         span = find_method(text, sig)
@@ -241,10 +298,10 @@ def patch_smali():
         notes.append("onWindowFocusChanged: already patched")
 
     # 3) onResume: create if missing, repair invoke-virtual, or add the call.
-    sig = r"\.method protected onResume\(\)V"
+    sig = RESUME_RE
     body = method_body(text, sig)
     if not body:
-        text = text.rstrip() + nl + nl + RESUME_METHOD.replace("\n", nl)
+        text = append_method(text, RESUME_METHOD, nl)
         notes.append("onResume: added")
     else:
         fixed = body.replace(
@@ -267,10 +324,15 @@ def patch_smali():
 
     # 4) onConfigurationChanged: re-apply after rotation (configChanges keeps the
     #    activity alive, so onResume/onCreate do not run again).
-    sig = r"\.method public onConfigurationChanged\(Landroid/content/res/Configuration;\)V"
+    sig = CONFIG_RE
     body = method_body(text, sig)
     if not body:
-        notes.append("onConfigurationChanged: NOT FOUND (rotation re-hide only via focus)")
+        schedule = ""
+        if find_method(text, SCHEDULE_RE):
+            schedule = ("    invoke-direct {p0}, Lcom/saplay/rpgm/MainActivity;->"
+                        "scheduleScreenSizePush()V" + nl + nl)
+        text = append_method(text, CONFIG_METHOD % schedule, nl)
+        notes.append("onConfigurationChanged: added (rotation/split-screen re-hide)")
     elif "applyFullscreen" in body:
         notes.append("onConfigurationChanged: already patched")
     else:
@@ -298,17 +360,17 @@ def check():
         problems.append("MainActivity.smali missing")
     else:
         text = read_text(SMALI)
-        if SMALI_MARK not in method_body(text, r"\.method private applyFullscreen\(\)V"):
+        if SMALI_MARK not in method_body(text, APPLY_FULLSCREEN_RE):
             problems.append("applyFullscreen is not trampolined to PksaImmersive")
-        if "applyFullscreen" not in method_body(text, r"\.method public onWindowFocusChanged\(Z\)V"):
+        if "applyFullscreen" not in method_body(text, FOCUS_RE):
             problems.append("onWindowFocusChanged does not re-apply")
-        if "mSizePushedOnFocus" not in method_body(
-                text, r"\.method public onWindowFocusChanged\(Z\)V"):
+        if "mSizePushedOnFocus" not in method_body(text, FOCUS_RE):
             problems.append("onWindowFocusChanged lost the author's mSizePushedOnFocus logic")
-        if "applyFullscreen" not in method_body(text, r"\.method protected onResume\(\)V"):
+        if "markEngineStart" not in method_body(text, ONCREATE_RE):
+            problems.append("onCreate does not arm the fd attempt")
+        if "applyFullscreen" not in method_body(text, RESUME_RE):
             problems.append("onResume does not re-apply")
-        if "applyFullscreen" not in method_body(
-                text, r"\.method public onConfigurationChanged\(Landroid/content/res/Configuration;\)V"):
+        if "applyFullscreen" not in method_body(text, CONFIG_RE):
             problems.append("onConfigurationChanged does not re-apply")
         if re.search(r"invoke-virtual \{p0\}, Lcom/saplay/rpgm/MainActivity;->applyFullscreen", text):
             problems.append("applyFullscreen called with invoke-virtual (private method)")

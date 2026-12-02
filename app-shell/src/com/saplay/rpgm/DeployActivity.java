@@ -1,19 +1,26 @@
 package com.saplay.rpgm;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.ProgressDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.util.Log;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.util.Enumeration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -62,6 +69,21 @@ public class DeployActivity extends Activity {
      */
     private static final boolean ZIP_MOUNT_IO = true;
     private static final String FD_ATTEMPT_FLAG = ".pksa_fd_attempt";
+    /** Shell-private prefs: engine-contract cache, so the 100 MB .so is not
+     *  re-scanned on every launch (only when its size/mtime or the APK changes). */
+    private static final String SHELL_PREFS = "pksa_shell";
+    private static final String KEY_ENGINE_CAPS = "engine_caps";
+    private static final String KEY_ENGINE_CAPS_SIG = "engine_caps_sig";
+    /** Public save backup; survives uninstall only when all-files access is granted. */
+    private static final String BACKUP_REL = "PKSA-save/backup";
+    private static final int OVERRIDE_MAX_FILES = 4096;
+    private static final long OVERRIDE_MAX_BYTES = 512L * 1024 * 1024;
+    /** One deploy at a time per process; a recreated Activity must not start a
+     *  second writer on the same target. */
+    private static final AtomicBoolean sDeploying = new AtomicBoolean(false);
+    /** The fd-attempt flag must be armed exactly once, before engine init, and
+     *  never re-armed after native deletes it on success. */
+    private static final AtomicBoolean sFdArmedOnce = new AtomicBoolean(false);
     /* Engine drop-in contract levels, detected by scanning the .so that will
      * actually be loaded. Guards against building/installing a shell with an
      * old libmkxp-z.so (which silently ignores "zipMountIo"). */
@@ -126,48 +148,90 @@ public class DeployActivity extends Activity {
         // copied-zip fallback pinned this version to the copy path.
         final boolean skipFd = sameVersion && fdAttemptFlag.exists();
         if (sameVersion) {
-            // Docs/12 first: prefer the in-APK asset even if an old 993 MB
-            // copy is still lying around (a native mount failure sets skipFd,
-            // which keeps this from looping).
-            if (ZIP_MOUNT && ZIP_MOUNT_IO && canIo && !skipFd && attachAssetZipFd()) {
-                // Arm before launching: native deletes it once engine init
-                // finishes; if we die earlier, the next launch uses copy.
-                armFdAttempt(fdAttemptFlag);
-                deleteStaleZip(zip);
+            // A completed full extraction is a valid deployment on its own.
+            // Check it BEFORE fd: attaching an fd on top of 46k extracted
+            // files would mount "." first and silently ignore the asset, and
+            // re-deploying would throw away a known-good 2.4 GB tree.
+            if (scripts.exists() && new File(target, "mkxp.json").isFile()) {
                 launch(target);
                 return;
+            }
+            // Docs/12: prefer the in-APK asset even if an old 993 MB copy is
+            // still lying around (a native mount failure sets skipFd, which
+            // keeps this from looping).
+            if (ZIP_MOUNT && ZIP_MOUNT_IO && canIo && !skipFd && attachAssetZipFd()) {
+                // The marker only records "this version deployed". A crash
+                // between bootstrap writes and the marker, a user-deleted
+                // mkxp.json, or a power-loss truncation must not launch the
+                // engine on an incomplete cwd: fall through to a fast redeploy
+                // (bootstrap extraction is ~15 files, not a full extract).
+                if (bootstrapLooksComplete(target, ZIP_INDEX)) {
+                    // Do NOT arm here: tapping the launcher icon while the
+                    // game is already running would arm a flag the existing
+                    // engine never disarms, forcing a 1 GB copy on the next
+                    // cold start. MainActivity.onCreate arms it only when a
+                    // new engine is actually about to start.
+                    deleteStaleZip(zip);
+                    launch(target);
+                    return;
+                }
+                Log.w(TAG, "bootstrap incomplete for v" + vc + "; redeploying");
+                clearAssetZipFd();
             }
             // Copied-zip deploy (docs/11): require the copied archive to still
             // match the APK asset (a truncated copy must not silently become
-            // game data).
+            // game data). Length alone is not enough: an interrupted copy or
+            // a same-size corruption would boot the engine on a broken zip.
             if (ZIP_MOUNT && canZip && zip.isFile()) {
                 long assetLen = assetZipLength();
-                if (assetLen <= 0 || zip.length() == assetLen) {
+                if (assetLen > 0 && zip.length() == assetLen && zipHasScripts(zip)) {
                     launch(zip);
                     return;
                 }
+                Log.w(TAG, "copied zip invalid or stale; redeploying");
             }
-            // Legacy extracted deploy (scripts on disk) keeps the old path.
-            if (scripts.exists()) {
-                launch(target);
-                return;
-            }
+        }
+        // A recreated Activity (rotation / "don't keep activities" / split
+        // screen) must not start a second deploy writer on the same directory.
+        if (!sDeploying.compareAndSet(false, true)) {
+            Log.w(TAG, "deploy already running in this process; not starting a second one");
+            Toast.makeText(this, "正在部署游戏数据，请稍候再打开", Toast.LENGTH_LONG).show();
+            finish();
+            return;
         }
         dialog = new ProgressDialog(this);
         dialog.setProgressStyle(ProgressDialog.STYLE_SPINNER);
         dialog.setTitle("正在部署游戏数据");
         String sizeHint = "约 2.4GB";
+        android.content.res.AssetFileDescriptor hintAfd = null;
         try {
-            android.content.res.AssetFileDescriptor afd = getAssets().openFd("game.zip");
-            double gb = afd.getLength() / 1e9;
-            afd.close();
+            hintAfd = getAssets().openFd("game.zip");
+            double gb = hintAfd.getLength() / 1e9;
             sizeHint = String.format(java.util.Locale.US, "约 %.1fGB", gb);
         } catch (Exception ignore) {
             // compressed asset or missing fd: keep generic hint
+        } finally {
+            if (hintAfd != null) {
+                try {
+                    hintAfd.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
         dialog.setMessage("首次启动需部署" + sizeHint + " 数据（直接读取 APK 内 zip，无需复制），请保持前台等待…");
         dialog.setCancelable(false);
-        dialog.show();
+        try {
+            dialog.show();
+        } catch (Throwable t) {
+            // Window token rejected (activity already going away). Release the
+            // one-deploy lock so the next launch can retry instead of being
+            // permanently blocked by sDeploying.
+            Log.e(TAG, "cannot show deploy dialog", t);
+            sDeploying.set(false);
+            dismissDialog();
+            finish();
+            return;
+        }
         final int fvc = vc;
         new Thread(new Runnable() {
             @Override
@@ -177,6 +241,10 @@ public class DeployActivity extends Activity {
                     // package otherwise shadow the zip via the "." mount.
                     // Preserve player saves (存档 / Save).
                     cleanTarget(target);
+                    // Fresh install / cleared data: pull the last /sdcard
+                    // backup back in before the engine starts. Existing saves
+                    // always win; restore never overwrites a non-empty dir.
+                    restoreSavesIfEmpty(target);
                     File gamePath = target;
                     if (ZIP_MOUNT && canZip) {
                         boolean fdOk = false;
@@ -245,7 +313,13 @@ public class DeployActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            dialog.dismiss();
+                            if (isFinishing() || isDestroyed()) {
+                                // The work is complete and the marker is on
+                                // disk; the next launch takes the fast path.
+                                Log.w(TAG, "deploy finished after activity died; not launching");
+                                return;
+                            }
+                            dismissDialog();
                             launch(launchPath);
                         }
                     });
@@ -254,15 +328,39 @@ public class DeployActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            dialog.dismiss();
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            dismissDialog();
                             Toast.makeText(DeployActivity.this,
                                     "数据部署失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
                             finish();
                         }
                     });
+                } finally {
+                    sDeploying.set(false);
                 }
             }
-        }).start();
+        }, "pksa-deploy").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dismissDialog();
+        super.onDestroy();
+    }
+
+    /** Dismiss without assuming the activity window is still alive. */
+    private void dismissDialog() {
+        ProgressDialog d = dialog;
+        dialog = null;
+        if (d != null) {
+            try {
+                d.dismiss();
+            } catch (Throwable t) {
+                Log.w(TAG, "progress dialog dismiss failed", t);
+            }
+        }
     }
 
     /**
@@ -346,6 +444,51 @@ public class DeployActivity extends Activity {
             try {
                 p.close();
             } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * The fast path skips bootstrap extraction entirely, so every root entry
+     * that was extracted on deploy day must still be present and non-empty.
+     * Deliberately not a size check: mkxp.json is rewritten by enableZipMount
+     * and dev overrides may legitimately change a root file, and a length
+     * mismatch must not turn every cold start into a redeploy loop.
+     */
+    private static boolean bootstrapLooksComplete(File target, ZipIndex idx) {
+        if (idx == null || idx.roots.isEmpty()) {
+            return false;
+        }
+        if (!new File(target, "mkxp.json").isFile()) {
+            return false;
+        }
+        int checked = 0;
+        for (ZipRootEntry e : idx.roots) {
+            File f = new File(target, e.name);
+            if (!f.isFile() || f.length() == 0) {
+                Log.w(TAG, "bootstrap missing/empty: " + e.name);
+                return false;
+            }
+            checked++;
+        }
+        return checked > 0;
+    }
+
+    /** Cheap copied-zip sanity check: central directory opens and scripts exist. */
+    private static boolean zipHasScripts(File zip) {
+        ZipFile zf = null;
+        try {
+            zf = new ZipFile(zip);
+            return zf.getEntry("Data/Scripts.rxdata") != null;
+        } catch (Throwable t) {
+            Log.w(TAG, "copied zip unreadable: " + t);
+            return false;
+        } finally {
+            if (zf != null) {
+                try {
+                    zf.close();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -596,11 +739,33 @@ public class DeployActivity extends Activity {
         if ((crc.getValue() & 0xFFFFFFFFL) != e.crc) {
             throw new IllegalStateException("crc mismatch: " + e.name);
         }
-        OutputStream os = new FileOutputStream(out);
+        File parent = out.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IllegalStateException("mkdir failed: " + parent);
+        }
+        // Write + sync + rename: a crash/power loss must never leave a
+        // truncated Game.ini / 存档 slot that the next launch trusts.
+        File part = new File(out.getPath() + ".part");
+        FileOutputStream fos = new FileOutputStream(part);
         try {
-            os.write(data);
+            fos.write(data);
+            fos.getFD().sync();
         } finally {
-            os.close();
+            fos.close();
+        }
+        boolean ok = false;
+        try {
+            if (out.exists() && !out.delete()) {
+                throw new IOException("cannot replace " + out);
+            }
+            ok = part.renameTo(out);
+            if (!ok) {
+                throw new IOException("rename failed: " + out);
+            }
+        } finally {
+            if (!ok) {
+                part.delete();
+            }
         }
     }
 
@@ -716,8 +881,29 @@ public class DeployActivity extends Activity {
             } finally {
                 os.close();
             }
+            sFdArmedOnce.set(true);
         } catch (Exception e) {
             Log.e(TAG, "could not arm fd attempt marker", e);
+        }
+    }
+
+    /**
+     * Called from MainActivity.onCreate (smali patch) only. onCreate runs once
+     * per real engine start; onNewIntent (launcher icon while the game is in
+     * the background) does not, so an already-running engine never gets a flag
+     * it cannot clear. The first deploy already armed the flag before the
+     * process could die mid-bootstrap, so this is only for the fast path.
+     */
+    static void markEngineStart(android.app.Activity activity) {
+        if (activity == null || ZIP_ASSET_FD < 0 || sFdArmedOnce.get()) {
+            return;
+        }
+        // armFdAttempt only sets the once-only flag after the file was
+        // actually written, so a failed write can be retried by the next
+        // genuine onCreate instead of silently disabling the fallback.
+        armFdAttempt(new File(new File(activity.getFilesDir(), "game"), FD_ATTEMPT_FLAG));
+        if (sFdArmedOnce.get()) {
+            Log.i(TAG, "fd attempt armed by MainActivity.onCreate (fd=" + ZIP_ASSET_FD + ")");
         }
     }
 
@@ -730,6 +916,25 @@ public class DeployActivity extends Activity {
     private int probeEngineCapabilities() {
         java.io.File so = new java.io.File(getApplicationInfo().nativeLibraryDir,
                 "libmkxp-z.so");
+        // Scanning a 50-100 MB .so on the UI thread costs real cold-start time.
+        // Cache by (size, mtime): an APK update always changes mtime, and the
+        // versionCode is part of the key for safety.
+        final long soLen = so.length();
+        final long soMtime = so.lastModified();
+        final String sig = soLen + ":" + soMtime;
+        SharedPreferences prefs = null;
+        try {
+            prefs = getSharedPreferences(SHELL_PREFS, MODE_PRIVATE);
+            if (soLen > 0 && sig.equals(prefs.getString(KEY_ENGINE_CAPS_SIG, ""))) {
+                int cached = prefs.getInt(KEY_ENGINE_CAPS, -1);
+                if (cached >= ENGINE_NONE && cached <= ENGINE_ZIP_MOUNT_IO) {
+                    Log.i(TAG, "engine contract (cached): caps=" + cached);
+                    return cached;
+                }
+            }
+        } catch (Throwable t) {
+            prefs = null; // prefs are an optimization, never a dependency
+        }
         byte[] ioNeedle = "ZIPFD native: fd=".getBytes();
         byte[] zipNeedle = "GAME_PATH is a file but".getBytes();
         boolean io = false;
@@ -759,6 +964,15 @@ public class DeployActivity extends Activity {
                     : (zip ? ENGINE_ZIP_MOUNT : ENGINE_NONE);
             Log.e(TAG, "engine contract: zipMount=" + zip + " zipMountIo=" + io
                     + " caps=" + caps + " (" + so + ")");
+            if (prefs != null && soLen > 0) {
+                try {
+                    prefs.edit()
+                            .putInt(KEY_ENGINE_CAPS, caps)
+                            .putString(KEY_ENGINE_CAPS_SIG, sig)
+                            .apply();
+                } catch (Throwable ignored) {
+                }
+            }
             return caps;
         } catch (Throwable t) {
             Log.e(TAG, "engine contract probe failed; using full extract", t);
@@ -792,19 +1006,31 @@ public class DeployActivity extends Activity {
         return -1;
     }
 
-    /** Copy assets/game.zip to files/game.zip (no decompression). */
+    /**
+     * Copy assets/game.zip to files/game.zip (no decompression), then publish
+     * it with fsync + rename. The previous code only wrote files/game.zip.part
+     * and returned, so the caller's verifyZip(zip) always failed and the "copy"
+     * path silently degraded to a full 46k-file extraction. Keeping .part until
+     * the bytes are synced also makes a power cut leave only a disposable file.
+     */
     private void copyAssetZip(File dst) throws Exception {
         final long __copyT0 = android.os.SystemClock.elapsedRealtime();
-        android.util.Log.e("PKSA-Deploy", "COPY start");
+        Log.e(TAG, "COPY start");
         File tmp = new File(dst.getPath() + ".part");
-        if (tmp.exists()) {
-            tmp.delete();
+        if (tmp.exists() && !tmp.delete()) {
+            throw new IOException("cannot remove stale " + tmp);
         }
-        android.content.res.AssetFileDescriptor afd = getAssets().openFd(ASSET_ZIP);
-        long size = afd.getLength();
-        long startOff = afd.getStartOffset();
+        long size = -1;
+        long startOff = 0;
         boolean ok = false;
-        if (size > 0) {
+        android.content.res.AssetFileDescriptor afd = null;
+        try {
+            afd = getAssets().openFd(ASSET_ZIP);
+            size = afd.getLength();
+            startOff = afd.getStartOffset();
+            if (size <= 0 || startOff < 0) {
+                throw new IOException("bad asset window: length=" + size + " offset=" + startOff);
+            }
             java.io.FileInputStream fis = new java.io.FileInputStream(afd.getFileDescriptor());
             try {
                 java.nio.channels.FileChannel src = fis.getChannel();
@@ -826,35 +1052,49 @@ public class DeployActivity extends Activity {
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    if (dialog != null) {
+                                    if (dialog != null && !isFinishing() && !isDestroyed()) {
                                         dialog.setMessage("正在复制游戏数据 " + shown + "%…");
                                     }
                                 }
                             });
                         }
                     }
+                    if (total != size) {
+                        throw new IOException("transferTo short: " + total + "/" + size);
+                    }
+                    fos.getFD().sync();
                 } finally {
                     fos.close();
                 }
             } finally {
                 fis.close();
             }
-            ok = (tmp.length() == size);
+            ok = tmp.length() == size;
+        } catch (Exception e) {
+            Log.w(TAG, "transferTo copy failed; trying stream fallback", e);
+        } finally {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
         if (!ok) {
             // Fallback: plain stream copy (some devices return a short transferTo).
-            if (tmp.exists()) {
-                tmp.delete();
+            if (tmp.exists() && !tmp.delete()) {
+                throw new IOException("cannot remove partial " + tmp);
             }
-            java.io.InputStream in = getAssets().open(ASSET_ZIP);
+            InputStream in = getAssets().open(ASSET_ZIP);
             try {
-                java.io.FileOutputStream os = new java.io.FileOutputStream(tmp);
+                FileOutputStream os = new FileOutputStream(tmp);
                 try {
                     byte[] buf = new byte[4 * 1024 * 1024];
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         os.write(buf, 0, n);
                     }
+                    os.getFD().sync();
                 } finally {
                     os.close();
                 }
@@ -862,11 +1102,19 @@ public class DeployActivity extends Activity {
                 in.close();
             }
         }
-        afd.close();
         if (size > 0 && tmp.length() != size) {
+            tmp.delete();
             throw new IllegalStateException("zip 复制不完整: " + tmp.length() + "/" + size);
         }
-        android.util.Log.e("PKSA-Deploy", "COPY done " + tmp.length() + " bytes in "
+        if (dst.exists() && !dst.delete()) {
+            tmp.delete();
+            throw new IOException("cannot replace " + dst);
+        }
+        if (!tmp.renameTo(dst)) {
+            tmp.delete();
+            throw new IOException("cannot rename " + tmp + " -> " + dst);
+        }
+        Log.e(TAG, "COPY done " + dst.length() + " bytes in "
                 + (android.os.SystemClock.elapsedRealtime() - __copyT0) + " ms");
     }
 
@@ -1030,13 +1278,19 @@ public class DeployActivity extends Activity {
     }
 
     private long assetZipLength() {
+        android.content.res.AssetFileDescriptor afd = null;
         try {
-            android.content.res.AssetFileDescriptor afd = getAssets().openFd(ASSET_ZIP);
-            long len = afd.getLength();
-            afd.close();
-            return len;
+            afd = getAssets().openFd(ASSET_ZIP);
+            return afd.getLength();
         } catch (Exception e) {
             return -1;
+        } finally {
+            if (afd != null) {
+                try {
+                    afd.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -1125,19 +1379,7 @@ public class DeployActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    File dst = new File(android.os.Environment.getExternalStorageDirectory(),
-                            "PKSA-save/backup");
-                    for (String sub : new String[]{"存档", "Save"}) {
-                        File src = new File(target, sub);
-                        if (src.isDirectory()) {
-                            copyTree(src, new File(dst, sub));
-                        }
-                    }
-                    Log.i(TAG, "save backup -> " + dst);
-                } catch (Exception e) {
-                    Log.w(TAG, "save backup skipped: " + e);
-                }
+                backupSaves(target);
             }
         }, "pksa-save-backup").start();
         // Dev overrides stay real files under files/game; the "." mount is
@@ -1177,17 +1419,64 @@ public class DeployActivity extends Activity {
      * of rebuilding and reinstalling the whole ~1.2 GB APK each iteration.
      */
     private static void applyOverrides(File target) {
-        File src = new File(android.os.Environment.getExternalStorageDirectory(),
+        File src = new File(Environment.getExternalStorageDirectory(),
                 "PKSA-dev/overrides");
         if (!src.isDirectory()) {
             return;
         }
+        // Dev hook, but it must not be able to eat player saves or the shell's
+        // own markers, and a runaway tree must not fill /data silently.
+        final int[] state = new int[]{0, 0};
         try {
-            copyTree(src, target);
-            Log.i(TAG, "overrides applied from " + src);
+            int n = copyOverrides(src, target, true, state);
+            Log.i(TAG, "overrides applied from " + src + " files=" + n
+                    + " bytes=" + state[1]);
         } catch (Exception e) {
-            Log.w(TAG, "overrides failed: " + e);
+            Log.w(TAG, "overrides failed (partial apply): " + e);
         }
+    }
+
+    private static int copyOverrides(File src, File dst, boolean top, int[] state)
+            throws Exception {
+        File[] kids = src.listFiles();
+        if (kids == null) {
+            return 0;
+        }
+        int copied = 0;
+        for (File k : kids) {
+            String name = k.getName();
+            if (top && ("存档".equals(name) || "Save".equals(name))) {
+                Log.w(TAG, "overrides: refusing to overwrite saves/" + name);
+                continue;
+            }
+            if (name.startsWith(".pksa_")) {
+                Log.w(TAG, "overrides: refusing to touch shell marker " + name);
+                continue;
+            }
+            File out = new File(dst, name);
+            if (k.isDirectory()) {
+                if (!out.isDirectory() && !out.mkdirs()) {
+                    throw new IOException("mkdir failed: " + out);
+                }
+                copied += copyOverrides(k, out, false, state);
+            } else {
+                long len = k.length();
+                if (state[0] >= OVERRIDE_MAX_FILES
+                        || state[1] + len > OVERRIDE_MAX_BYTES) {
+                    throw new IOException("override tree too large (files=" + state[0]
+                            + " bytes=" + state[1] + ")");
+                }
+                File parent = out.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                    throw new IOException("mkdir failed: " + parent);
+                }
+                copyFileAtomic(k, out);
+                state[0]++;
+                state[1] += len;
+                copied++;
+            }
+        }
+        return copied;
     }
 
     private static void cleanTarget(File target) {
@@ -1197,8 +1486,10 @@ public class DeployActivity extends Activity {
         }
         for (File k : kids) {
             String n = k.getName();
-            if (n.equals("存档") || n.equals("Save")) {
-                continue; // keep player progress
+            // 存档/Save = progress; 截图 = player screenshots/errorlog. A
+            // versionCode bump must not wipe either.
+            if (n.equals("存档") || n.equals("Save") || n.equals("截图")) {
+                continue;
             }
             deleteTree(k);
         }
@@ -1217,32 +1508,152 @@ public class DeployActivity extends Activity {
         f.delete();
     }
 
-    private static void copyTree(File src, File dst) throws Exception {
-        if (src.isDirectory()) {
-            if (!dst.exists() && !dst.mkdirs()) {
-                throw new IllegalStateException("mkdir failed: " + dst);
+    /** /sdcard/PKSA-save/backup when all-files access is granted, else app-specific. */
+    private File resolveBackupDir() {
+        if (canUsePublicStorage()) {
+            return new File(Environment.getExternalStorageDirectory(), BACKUP_REL);
+        }
+        File app = getExternalFilesDir(null);
+        return app == null ? null : new File(app, BACKUP_REL);
+    }
+
+    /**
+     * API 30+ ignores requestLegacyExternalStorage for targetSdk 30+; writing
+     * /sdcard needs MANAGE_EXTERNAL_STORAGE (the base MainActivity already
+     * sends the user to that settings page). Older devices need the normal
+     * runtime WRITE permission, which the base app also requests.
+     */
+    private boolean canUsePublicStorage() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return Environment.isExternalStorageManager();
             }
+            return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Copy 存档/ and Save/ to shared storage so an uninstall (which wipes
+     * files/) does not lose progress. Only newer/changed files are copied, and
+     * each file is published atomically, so a backup thread that races the
+     * engine's save write cannot leave a half-written backup.
+     */
+    private void backupSaves(File target) {
+        File dstRoot = resolveBackupDir();
+        if (dstRoot == null) {
+            Log.w(TAG, "save backup: no writable location");
+            return;
+        }
+        int copied = 0;
+        try {
+            for (String sub : new String[]{"存档", "Save"}) {
+                File src = new File(target, sub);
+                if (!src.isDirectory() || isDirEmpty(src)) {
+                    continue;
+                }
+                copied += copyTreeNewer(src, new File(dstRoot, sub));
+            }
+            Log.i(TAG, "save backup -> " + dstRoot + " files=" + copied
+                    + (canUsePublicStorage() ? "" : " (app-specific; lost on uninstall)"));
+        } catch (Exception e) {
+            Log.w(TAG, "save backup skipped: " + e);
+        }
+    }
+
+    /**
+     * Reinstall path: after cleanTarget (which keeps existing saves) fill an
+     * empty 存档/Save from the last shared-storage backup. Never overwrites a
+     * non-empty dir, so a newer local save always wins.
+     */
+    private void restoreSavesIfEmpty(File target) {
+        File srcRoot = resolveBackupDir();
+        if (srcRoot == null || !srcRoot.isDirectory()) {
+            return;
+        }
+        for (String sub : new String[]{"存档", "Save"}) {
+            File src = new File(srcRoot, sub);
+            if (!src.isDirectory() || isDirEmpty(src)) {
+                continue;
+            }
+            File dst = new File(target, sub);
+            if (dst.isDirectory() && !isDirEmpty(dst)) {
+                Log.i(TAG, "save restore: local " + sub + " not empty; keeping it");
+                continue;
+            }
+            try {
+                int n = copyTreeNewer(src, dst);
+                Log.i(TAG, "save restore <- " + src + " files=" + n);
+            } catch (Exception e) {
+                Log.w(TAG, "save restore failed for " + sub, e);
+            }
+        }
+    }
+
+    private static boolean isDirEmpty(File dir) {
+        File[] kids = dir.listFiles();
+        return kids == null || kids.length == 0;
+    }
+
+    /** Recursive copy that skips destination files already as new as the source. */
+    private static int copyTreeNewer(File src, File dst) throws Exception {
+        if (src.isDirectory()) {
+            if (!dst.isDirectory() && !dst.mkdirs()) {
+                throw new IOException("mkdir failed: " + dst);
+            }
+            int n = 0;
             File[] kids = src.listFiles();
             if (kids != null) {
                 for (File k : kids) {
-                    copyTree(k, new File(dst, k.getName()));
+                    n += copyTreeNewer(k, new File(dst, k.getName()));
                 }
             }
-        } else {
-            InputStream in = new FileInputStream(src);
+            return n;
+        }
+        if (dst.isFile() && dst.length() == src.length()
+                && dst.lastModified() >= src.lastModified()) {
+            return 0;
+        }
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("mkdir failed: " + parent);
+        }
+        copyFileAtomic(src, dst);
+        return 1;
+    }
+
+    private static void copyFileAtomic(File src, File dst) throws Exception {
+        File part = new File(dst.getPath() + ".part");
+        InputStream in = new FileInputStream(src);
+        try {
+            FileOutputStream out = new FileOutputStream(part);
             try {
-                OutputStream os = new FileOutputStream(dst);
-                try {
-                    byte[] b = new byte[65536];
-                    int n;
-                    while ((n = in.read(b)) > 0) {
-                        os.write(b, 0, n);
-                    }
-                } finally {
-                    os.close();
+                byte[] b = new byte[65536];
+                int n;
+                while ((n = in.read(b)) > 0) {
+                    out.write(b, 0, n);
                 }
+                out.getFD().sync();
             } finally {
-                in.close();
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+        boolean ok = false;
+        try {
+            if (dst.exists() && !dst.delete()) {
+                throw new IOException("cannot replace " + dst);
+            }
+            ok = part.renameTo(dst);
+            if (!ok) {
+                throw new IOException("rename failed: " + dst);
+            }
+        } finally {
+            if (!ok) {
+                part.delete();
             }
         }
     }
@@ -1281,11 +1692,23 @@ public class DeployActivity extends Activity {
     }
 
     private static void writeMarker(File f, int vc) throws Exception {
-        OutputStream os = new FileOutputStream(f);
+        // The marker decides whether the expensive deploy is skipped, so it
+        // must never be half-written: temp + fsync + rename.
+        File part = new File(f.getPath() + ".tmp");
+        FileOutputStream os = new FileOutputStream(part);
         try {
-            os.write(String.valueOf(vc).getBytes());
+            os.write(String.valueOf(vc).getBytes(Charset.forName("US-ASCII")));
+            os.getFD().sync();
         } finally {
             os.close();
+        }
+        if (f.exists() && !f.delete()) {
+            part.delete();
+            throw new IOException("cannot replace marker " + f);
+        }
+        if (!part.renameTo(f)) {
+            part.delete();
+            throw new IOException("cannot rename marker " + part);
         }
     }
 }

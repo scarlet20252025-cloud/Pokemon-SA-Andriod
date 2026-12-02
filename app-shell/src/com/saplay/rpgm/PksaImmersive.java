@@ -64,7 +64,7 @@ public final class PksaImmersive {
         @Override
         public void run() {
             Activity a = sActivity.get();
-            if (a != null && !a.isFinishing()) {
+            if (a != null && !a.isFinishing() && !a.isDestroyed()) {
                 applyNow(a, isImmersive(a));
             }
         }
@@ -94,6 +94,19 @@ public final class PksaImmersive {
         MAIN.postDelayed(REAPPLY, 300);
         MAIN.postDelayed(REAPPLY, 1200);
         Log.i(TAG, "apply: immersive=" + immersive + " sdk=" + Build.VERSION.SDK_INT);
+    }
+
+    /**
+     * Called once at the very start of MainActivity.onCreate (smali patch).
+     * Kept here so the smali only needs one stable helper class; DeployActivity
+     * owns the fd and the once-only guard.
+     */
+    public static void markEngineStart(Activity activity) {
+        try {
+            DeployActivity.markEngineStart(activity);
+        } catch (Throwable t) {
+            Log.w(TAG, "fd attempt arm failed", t);
+        }
     }
 
     /** Synchronous part: set window flags and request/restore system bars. */

@@ -15,6 +15,10 @@ param(
     [string]$ExtraLibDir = '',
     [switch]$BypassOfficial,
     [switch]$FromUnsigned,
+    [switch]$LegacyWindowStyle,
+    [switch]$LegacyImmersive,
+    [switch]$Debuggable,
+    [switch]$TouchDebug,
     [string]$CoverPng = ''
 )
 $ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
@@ -42,9 +46,49 @@ if (-not $FromUnsigned) {
         if ($LASTEXITCODE -ne 0) { throw 'apply-cover.py failed' }
     }
 
-    Write-Output '[1a] immersive patch (smali + styles, docs/13)'
-    & python "$repo\tools\patch_immersive.py"
+    if ($LegacyImmersive) {
+        Write-Output '[1a] immersive patch: REVERTED for A/B (author applyFullscreen)'
+        & python "$repo\tools\patch_immersive.py" --revert
+    } else {
+        Write-Output '[1a] immersive patch (smali + styles, docs/13)'
+        & python "$repo\tools\patch_immersive.py"
+    }
     if ($LASTEXITCODE -ne 0) { throw 'patch_immersive.py failed' }
+
+    Write-Output '[1a1] gamepad touch: GamepadButton clickable (vc10361 regression)'
+    & python "$repo\tools\patch_gamepad_touch.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_gamepad_touch.py failed' }
+
+    if ($LegacyWindowStyle) {
+        Write-Output '[1a2] SDL setWindowStyle: REVERTED for A/B'
+        & python "$repo\tools\patch_sdl_windowstyle.py" --revert
+    } else {
+        Write-Output '[1a2] SDL setWindowStyle patch (status bar, docs/13)'
+        & python "$repo\tools\patch_sdl_windowstyle.py"
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'patch_sdl_windowstyle.py failed' }
+
+    if ($TouchDebug) {
+        Write-Output '[1a3] touch-chain logging (diagnostic only)'
+        & python "$repo\tools\patch_touch_debug.py"
+        if ($LASTEXITCODE -ne 0) { throw 'patch_touch_debug.py failed' }
+    } else {
+        # Any normal build must not carry diagnostic Log.i calls from a
+        # previous -TouchDebug build.
+        & python "$repo\tools\patch_touch_debug.py" --revert | Out-Null
+    }
+
+    if ($Debuggable) {
+        # Diagnostic builds only: run-as needs android:debuggable. The shipped
+        # manifest intentionally omits it.
+        $man = "$work\AndroidManifest.xml"
+        $m = [System.IO.File]::ReadAllText($man)
+        if ($m -notmatch 'android:debuggable=') {
+            $m = $m -replace '<application ', '<application android:debuggable="true" ', 1
+            [System.IO.File]::WriteAllText($man, $m)
+            Write-Output '  android:debuggable=true (diagnostic only)'
+        }
+    }
 
     if ($BypassOfficial) {
         # Plaintext-script variant: author's verify() rejects plain scripts (sha256 + firstPlainSample).
@@ -80,21 +124,33 @@ if (-not $FromUnsigned) {
     if (Test-Path $cls) { Remove-Item $cls -Recurse -Force }
     if (Test-Path $dex) { Remove-Item $dex -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $cls, $dex | Out-Null
+    # Compile a disposable copy: the old script rewrote expectedFiles in the
+    # tracked source, leaving the repo dirty and the next build pinned to a
+    # stale count if GameZip changed.
+    $srcRoot = "$repo\work\deploy-src\com\saplay\rpgm"
+    if (Test-Path "$repo\work\deploy-src") { Remove-Item "$repo\work\deploy-src" -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $srcRoot | Out-Null
+    Copy-Item "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java" $srcRoot -Force
+    Copy-Item "$repo\app-shell\src\com\saplay\rpgm\PksaImmersive.java" $srcRoot -Force
+    Copy-Item "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java" $srcRoot -Force
+    Copy-Item "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java" $srcRoot -Force
     $srcs = @(
-        "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java",
-        "$repo\app-shell\src\com\saplay\rpgm\PksaImmersive.java",
-        "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java",
-        "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java"
+        "$srcRoot\DeployActivity.java",
+        "$srcRoot\PksaImmersive.java",
+        "$srcRoot\GameLibrary.java",
+        "$srcRoot\MainActivity.java"
     )
     if ($Mode -eq 'deploy') {
         # inject expected file count so a partial deploy fails loudly
+        if (-not (Test-Path $GameZip)) { throw "GameZip not found: $GameZip" }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         # .NET static APIs use PROCESS cwd, not the PS location -> resolve first
         $GameZip = (Resolve-Path $GameZip).ProviderPath
         $za = [System.IO.Compression.ZipFile]::OpenRead($GameZip)
         $nfiles = @($za.Entries | Where-Object { -not $_.FullName.EndsWith('/') }).Count
         $za.Dispose()
-        $dj = "$repo\app-shell\src\com\saplay\rpgm\DeployActivity.java"
+        if ($nfiles -le 0) { throw "GameZip has no file entries: $GameZip" }
+        $dj = "$srcRoot\DeployActivity.java"
         $jc = [System.IO.File]::ReadAllText($dj)
         $jc = $jc -replace 'private static int expectedFiles = -?\d+;', "private static int expectedFiles = $nfiles;"
         [System.IO.File]::WriteAllText($dj, $jc)
@@ -102,7 +158,13 @@ if (-not $FromUnsigned) {
     }
     & javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ajar -d $cls $srcs 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw 'javac failed' }
-    $classFiles = Get-ChildItem $cls -Recurse -Filter *.class | ForEach-Object { $_.FullName }
+    # Do NOT ship the compile-time stubs: classes.dex already has the real
+    # MainActivity/GameLibrary, and a duplicate in classes2 would win only if
+    # ART ever changed its classes.dex -> classes2.dex resolution order. javac
+    # needs them, d8 does not.
+    $classFiles = Get-ChildItem $cls -Recurse -Filter *.class |
+        Where-Object { $_.Name -ne 'GameLibrary.class' -and $_.Name -ne 'MainActivity.class' } |
+        ForEach-Object { $_.FullName }
     & "$bt\d8.bat" --release --lib $ajar --output $dex $classFiles 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
@@ -110,8 +172,19 @@ if (-not $FromUnsigned) {
         Write-Output '[3] embed game.zip into assets (no-compress)'
         New-Item -ItemType Directory -Force -Path "$work\assets" | Out-Null
         $dst = "$work\assets\game.zip"
-        if (-not (Test-Path $dst) -or (Get-Item $dst).Length -ne (Get-Item $GameZip).Length) {
+        $needCopy = -not (Test-Path $dst)
+        if (-not $needCopy) {
+            # Length alone can keep a stale asset of the same size (different
+            # build/content); hash decides.
+            if ((Get-Item $dst).Length -ne (Get-Item $GameZip).Length) {
+                $needCopy = $true
+            } elseif ((Get-FileHash $dst).Hash -ne (Get-FileHash $GameZip).Hash) {
+                $needCopy = $true
+            }
+        }
+        if ($needCopy) {
             Copy-Item $GameZip $dst -Force
+            Write-Output '  assets/game.zip refreshed'
         }
         if (-not (Test-Path $dst)) { throw 'game.zip missing' }
         $yml = "$work\apktool.yml"
@@ -122,15 +195,27 @@ if (-not $FromUnsigned) {
         }
     }
 
-    Write-Output '[4] bump versionCode'
+    Write-Output '[4] bump versionCode (apktool.yml + AndroidManifest.xml, one source)'
     $yml = "$work\apktool.yml"
-    $y = Get-Content $yml -Raw
-    if ($y -match "versionCode:\s*'?(\d+)'?") {
-        $vc = [int]$Matches[1] + 1
-        $y = $y -replace "versionCode:\s*'?\d+'?", "versionCode: $vc"
-        [System.IO.File]::WriteAllText($yml, $y)
-        Write-Output "  versionCode -> $vc"
+    $man = "$work\AndroidManifest.xml"
+    $y = [System.IO.File]::ReadAllText($yml)
+    $m = [System.IO.File]::ReadAllText($man)
+    $vc = 0
+    if ($y -match "versionCode:\s*'?(\d+)'?") { $vc = [int]$Matches[1] }
+    if ($m -match 'android:versionCode="(\d+)"') {
+        $mvc = [int]$Matches[1]
+        if ($mvc -gt $vc) { $vc = $mvc }
     }
+    $vc = $vc + 1
+    # apktool.yml versionInfo and the decoded manifest can disagree (the old
+    # workflow hand-edited the manifest to force a redeploy). Writing both to
+    # the same value makes the installed versionCode deterministic, so the
+    # DeployActivity marker cannot silently skip a needed redeploy.
+    $y = $y -replace "versionCode:\s*'?\d+'?", "versionCode: $vc"
+    [System.IO.File]::WriteAllText($yml, $y)
+    $m = $m -replace 'android:versionCode="\d+"', ('android:versionCode="' + $vc + '"')
+    [System.IO.File]::WriteAllText($man, $m)
+    Write-Output "  versionCode -> $vc (apktool.yml + manifest)"
 
     Write-Output '[5] apktool build (may take minutes with embedded data)'
     & java -Xmx4g -jar "$repo\tools\apktool.jar" b "$work" -o $unsigned 2>&1 | Select-Object -Last 6
@@ -171,3 +256,13 @@ $out = "$repo\work\PKSA-$Mode$OutTag.apk"
 & "$bt\apksigner.bat" sign --ks $ks --ks-pass pass:pksa123 --key-pass pass:pksa123 --out $out $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 Write-Output ('DONE: ' + $out + ' (' + [math]::Round((Get-Item $out).Length/1MB,1) + ' MB)')
+
+Write-Output '[8] shell/engine/data contract check'
+& python "$repo\tools\verify_apk_zipasset.py" $out
+if ($LASTEXITCODE -ne 0) {
+    # build-standalone intentionally emits the decompiled (old) lib; the real
+    # engine arrives via inject-libs.ps1. Do not fail the build, but make the
+    # "pre-injection APK must not be installed" rule loud (docs/12 §10).
+    Write-Warning ("Shell/engine contract is NOT satisfied for " + $out + ". If this is the pre-injection build, run tools\inject-libs.ps1 and install THAT output; otherwise do not install this APK.")
+    Write-Warning 'Use -FromUnsigned only to re-sign an already injected APK.'
+}

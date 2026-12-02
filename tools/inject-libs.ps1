@@ -14,6 +14,9 @@ param(
 )
 $repo = 'E:\Games\Pokemon-SA-Andriod'
 $bt = 'E:\Android\Sdk\build-tools\35.0.0'
+if (-not (Test-Path $Apk)) { throw "input APK not found: $Apk" }
+if (-not (Test-Path (Join-Path $LibDir 'lib'))) { throw "LibDir has no lib/: $LibDir" }
+if (-not (Test-Path "$repo\work\pksa.keystore")) { throw "signing keystore missing: $repo\work\pksa.keystore (run build-standalone.ps1 once)" }
 $nlib = @(Get-ChildItem (Join-Path $LibDir 'lib') -Recurse -File -ErrorAction SilentlyContinue).Count
 if ($nlib -eq 0) { throw "LibDir has no lib/<abi> files: $LibDir (refusing to emit a fake engine-swapped APK)" }
 $tmp = "$repo\work\inject-tmp.apk"
