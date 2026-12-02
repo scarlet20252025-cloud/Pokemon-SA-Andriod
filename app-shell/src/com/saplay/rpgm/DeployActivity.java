@@ -437,6 +437,8 @@ public class DeployActivity extends Activity {
 
     private static final class ZipIndex {
         final java.util.ArrayList<ZipRootEntry> roots = new java.util.ArrayList<ZipRootEntry>();
+        /* Entries under runtime-writable prefixes (截图/ Save/ 存档/), tiny. */
+        final java.util.ArrayList<ZipRootEntry> writable = new java.util.ArrayList<ZipRootEntry>();
         int fileCount;
         boolean hasScripts;
     }
@@ -499,6 +501,10 @@ public class DeployActivity extends Activity {
                     if (name.indexOf('/') < 0) {
                         idx.roots.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
                     }
+                    if (name.startsWith("截图/") || name.startsWith("存档/")
+                            || name.startsWith("Save/")) {
+                        idx.writable.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
+                    }
                 }
                 seen++;
                 p += 46 + nlen + elen + clen;
@@ -549,46 +555,113 @@ public class DeployActivity extends Activity {
             if (!out.getCanonicalPath().startsWith(canon)) {
                 continue;
             }
-            if (e.compSize < 0 || e.compSize > (64L << 20)
-                    || e.uncompSize < 0 || e.uncompSize > (64L << 20)) {
-                throw new IllegalStateException("bootstrap entry too large: " + e.name);
-            }
-            byte[] lh = new byte[30];
-            if (readAt(desc, lh, 0, 30, off + e.localOffset) != 30) {
-                throw new IllegalStateException("short local header: " + e.name);
-            }
-            if (u32(lh, 0) != 0x04034b50L) {
-                throw new IllegalStateException("bad local header: " + e.name);
-            }
-            int nlen = u16(lh, 26);
-            int elen = u16(lh, 28);
-            long dataOff = off + e.localOffset + 30 + nlen + elen;
-            byte[] raw = new byte[(int) e.compSize];
-            if (readAt(desc, raw, 0, raw.length, dataOff) != raw.length) {
-                throw new IllegalStateException("short read: " + e.name);
-            }
-            byte[] data;
-            if (e.method == 0) {
-                data = raw;
-            } else if (e.method == 8) {
-                data = inflateRaw(raw, e.uncompSize);
-            } else {
-                throw new IllegalStateException("unsupported compression " + e.method + ": " + e.name);
-            }
-            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
-            crc.update(data, 0, data.length);
-            if ((crc.getValue() & 0xFFFFFFFFL) != e.crc) {
-                throw new IllegalStateException("crc mismatch: " + e.name);
-            }
-            OutputStream os = new FileOutputStream(out);
-            try {
-                os.write(data);
-            } finally {
-                os.close();
-            }
+            extractIndexedEntry(desc, off, e, out);
             count++;
         }
         return count;
+    }
+
+    /** Read one CD-listed entry through pread, verify CRC, write it. */
+    private static void extractIndexedEntry(java.io.FileDescriptor desc, long off,
+                                            ZipRootEntry e, File out) throws Exception {
+        if (e.compSize < 0 || e.compSize > (64L << 20)
+                || e.uncompSize < 0 || e.uncompSize > (64L << 20)) {
+            throw new IllegalStateException("entry too large: " + e.name);
+        }
+        byte[] lh = new byte[30];
+        if (readAt(desc, lh, 0, 30, off + e.localOffset) != 30) {
+            throw new IllegalStateException("short local header: " + e.name);
+        }
+        if (u32(lh, 0) != 0x04034b50L) {
+            throw new IllegalStateException("bad local header: " + e.name);
+        }
+        int nlen = u16(lh, 26);
+        int elen = u16(lh, 28);
+        long dataOff = off + e.localOffset + 30 + nlen + elen;
+        byte[] raw = new byte[(int) e.compSize];
+        if (readAt(desc, raw, 0, raw.length, dataOff) != raw.length) {
+            throw new IllegalStateException("short read: " + e.name);
+        }
+        byte[] data;
+        if (e.method == 0) {
+            data = raw;
+        } else if (e.method == 8) {
+            data = inflateRaw(raw, e.uncompSize);
+        } else {
+            throw new IllegalStateException("unsupported compression " + e.method + ": " + e.name);
+        }
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(data, 0, data.length);
+        if ((crc.getValue() & 0xFFFFFFFFL) != e.crc) {
+            throw new IllegalStateException("crc mismatch: " + e.name);
+        }
+        OutputStream os = new FileOutputStream(out);
+        try {
+            os.write(data);
+        } finally {
+            os.close();
+        }
+    }
+
+    /**
+     * docs/12 §11: fd mode leaves cwd with only ~15 bootstrap files, but the
+     * game writes ./截图/errorlog.txt, screenshots and ./存档/*.rxdata while
+     * the load screen runs. Create those real dirs and materialize the zip's
+     * small 存档/ samples on first use. Existing player files are never
+     * overwritten (the "." mount shadows the archive dirs from then on).
+     */
+    private static void ensureRuntimeDirs(File target) {
+        try {
+            if (!target.exists() && !target.mkdirs()) {
+                Log.e(TAG, "runtime dirs: cannot create " + target);
+                return;
+            }
+            String[] dirs = {"截图", "Save"};
+            int created = 0;
+            for (String d : dirs) {
+                File f = new File(target, d);
+                if (!f.isDirectory() && f.mkdirs()) {
+                    created++;
+                }
+            }
+            if (ZIP_ASSET_PFD == null || ZIP_INDEX == null) {
+                Log.e(TAG, "runtime dirs: 截图/Save ensured (created=" + created
+                        + "); 存档 left to the game in non-fd mode");
+                return;
+            }
+            File saveDir = new File(target, "存档");
+            if (!saveDir.isDirectory() && saveDir.mkdirs()) {
+                created++;
+            }
+            java.io.FileDescriptor desc = ZIP_ASSET_PFD.getFileDescriptor();
+            long off = ZIP_ASSET_OFFSET;
+            String canon = target.getCanonicalPath() + File.separator;
+            int materialized = 0;
+            for (ZipRootEntry e : ZIP_INDEX.writable) {
+                if (materialized >= 256) {
+                    Log.e(TAG, "runtime dirs: materialize cap reached");
+                    break;
+                }
+                File out = new File(target, e.name);
+                if (!out.getCanonicalPath().startsWith(canon)) {
+                    continue;
+                }
+                if (out.isFile()) {
+                    continue; // keep player saves / existing overrides
+                }
+                File parent = out.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                    Log.e(TAG, "runtime dirs: mkdir failed " + parent);
+                    continue;
+                }
+                extractIndexedEntry(desc, off, e, out);
+                materialized++;
+            }
+            Log.e(TAG, "runtime dirs: created=" + created
+                    + " materialized=" + materialized);
+        } catch (Throwable t) {
+            Log.e(TAG, "runtime dirs setup failed", t);
+        }
     }
 
     private static byte[] inflateRaw(byte[] in, long outLen) throws Exception {
@@ -1038,6 +1111,10 @@ public class DeployActivity extends Activity {
     /** @param gamePath either files/game (extracted) or files/game.zip. */
     private void launch(File gamePath) {
         final File target = new File(getFilesDir(), "game");
+        // docs/12 §11: fd mode has no extracted dirs; the game writes
+        // ./截图/errorlog.txt + screenshots and ./存档/slot.rxdata at the title
+        // screen. Must exist before the engine starts.
+        ensureRuntimeDirs(target);
         // Best-effort save auto-backup to shared storage so uninstalling the
         // app (which wipes the private dir) does not lose progress.
         new Thread(new Runnable() {
