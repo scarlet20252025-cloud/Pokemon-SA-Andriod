@@ -37,7 +37,7 @@ public class DeployActivity extends Activity {
     private ProgressDialog dialog;
     private volatile int deployedFiles = 0;
     // set by build-standalone.ps1 from the zip central directory; -1 = unchecked
-    private static int expectedFiles = 46602;
+    private static int expectedFiles = 46290;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -169,9 +169,60 @@ public class DeployActivity extends Activity {
     }
 
     private void launch(File target) {
+        // Best-effort save auto-backup to shared storage so uninstalling the
+        // app (which wipes the private dir) does not lose progress.
+        final File t = target;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dst = new File(android.os.Environment.getExternalStorageDirectory(),
+                            "PKSA-save/backup");
+                    for (String sub : new String[]{"存档", "Save"}) {
+                        File src = new File(t, sub);
+                        if (src.isDirectory()) {
+                            copyTree(src, new File(dst, sub));
+                        }
+                    }
+                    Log.i(TAG, "save backup -> " + dst);
+                } catch (Exception e) {
+                    Log.w(TAG, "save backup skipped: " + e);
+                }
+            }
+        }, "pksa-save-backup").start();
         GameLibrary.setGamePath(this, target.getAbsolutePath());
         startActivity(new Intent(this, MainActivity.class));
         finish();
+    }
+
+    private static void copyTree(File src, File dst) throws Exception {
+        if (src.isDirectory()) {
+            if (!dst.exists() && !dst.mkdirs()) {
+                throw new IllegalStateException("mkdir failed: " + dst);
+            }
+            File[] kids = src.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    copyTree(k, new File(dst, k.getName()));
+                }
+            }
+        } else {
+            InputStream in = new java.io.FileInputStream(src);
+            try {
+                OutputStream os = new FileOutputStream(dst);
+                try {
+                    byte[] b = new byte[65536];
+                    int n;
+                    while ((n = in.read(b)) > 0) {
+                        os.write(b, 0, n);
+                    }
+                } finally {
+                    os.close();
+                }
+            } finally {
+                in.close();
+            }
+        }
     }
 
     private static int readMarker(File f) {

@@ -77,3 +77,5 @@ mkxp-z GPLv2 → SAplay 未开源属许可证违规，可据此向裘老板索�
       决策 slim 保留 PNG（nowebp 1218.7MB −34%），真机标题✔居中✔；webp 变体作废（docs/09）
 - [x] M13：NPC消失/贴图错误根因=nowebp v1 GBK名字乱码；v2 以plain正确名字重打+manifest vc10319；
       真机NO MATCH=0、NPC可见、57.1/59.0fps，用户确认正常（docs/09）
+- [x] M14：全杠杆压缩落地 1031.9MB(−44%)；存档自动备份✔；桥梁复核=原始素材固有(plain-ref 对照)；
+      zip直挂/iseq  deferred（docs/09）
