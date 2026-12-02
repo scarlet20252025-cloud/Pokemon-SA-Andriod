@@ -247,9 +247,26 @@ CI：`Engine arm64 drop-in (SAplay)`，`push` 触发，见 §7 回填。
 
 | 项 | 值 |
 |---|---|
-| 触发 commit | `134101f` |
+| 最终 commit | `e3fea44`（= `134101f` + `38f2a64` + listdir 编译修复/去重） |
 | workflow | `Engine arm64 drop-in (SAplay)`（push，`opt` 缺省 → o3lto） |
-| run id | 见下方回填 |
-| artifact | `engine-arm64-v8a-o3lto`（`libmkxp-z.so` / `libruby.so` / `libSDL2_image.so`） |
+| run id | **`46955078556`** — success（2026-12-02T19:42:48Z 起，约 4 分钟，native deps 命中缓存） |
+| artifact | `engine-arm64-v8a-o3lto`（artifact id `15646527824`，11,781,456 B） |
+| `libmkxp-z.so` | 11,428,344 B，sha256 `2820f01ecabdf31d777bf0d91d276ee906597f791027f3f2cecb2263ccc468df` |
+| `libruby.so` | 14,341,704 B，sha256 `467da2239500bfe0d13f2c940b31c808dd0f267f394c23d8adfcd483a6a60a94` |
+| `libSDL2_image.so` | 417,504 B，sha256 `e40b9321752e6705094f533fd6fcba925f3524fd77d9b9bbcca2159dd5e50f47` |
+| verify.log | 16 KB 对齐 `0x4000` ×3；唯一 JNI 导出 `Java_com_saplay_rpgm_MainActivity_nativeRequestQuit`；NEEDED 无 `libfluidsynth`、无版本化 `libruby`；stock 库符号 114/6/9/12/22/135 全部解析；`libSDL2_image.so` 417,504 B 且导出 `IMG_LoadWEBP_RW` |
 
-<!-- 回填 -->
+过程记录（保留以免下次误判）：
+
+| run | commit | 结果 | 说明 |
+|---|---|---|---|
+| `46953390854` | `134101f` | ✅ success | 第一批（别名/zipasset/FileInt）编译与门禁通过 |
+| `46954478624` | `38f2a64` | ❌ failure | `filesystem.cpp: fsGbkToUtf8` 形参是 `const char*`，传 `std::string` 在 NDK clang 下无匹配重载；`e3fea44` 改 `c_str()` 修复，并顺带做跨 mount 去重 |
+| `46955078556` | `e3fea44` | ✅ success | 本表主记录 |
+
+**父代理取件步骤**（不涉及 adb）：
+
+```bash
+gh run download 46955078556 -n engine-arm64-v8a-o3lto   # 或网页下载
+sha256sum libmkxp-z.so   # 应为 2820f01e…
+```
