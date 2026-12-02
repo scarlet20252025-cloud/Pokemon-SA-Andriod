@@ -38,6 +38,8 @@
 
 #include <algorithm>
 #include <dirent.h>
+#include <map>
+#include <mutex>
 #include <stack>
 #include <stdint.h>
 #include <stdio.h>
@@ -324,8 +326,10 @@ static bool fsHasNonAscii(const std::string &s)
 }
 
 /* Decode one name from GBK (CP936). Returns false when libiconv is missing
- * or the bytes are not valid GBK; callers then simply keep the raw name. */
-static bool fsGbkToUtf8(const char *in, std::string &out)
+ * or the bytes are not valid GBK; callers then simply keep the raw name.
+ * Results are memoized: a single Chinese asset lookup can walk hundreds of
+ * archive entries, and iconv_open() per entry is not free. */
+static bool fsGbkToUtf8Uncached(const char *in, std::string &out)
 {
 #if defined(__APPLE__) || defined(__ANDROID__) || defined(__linux__)
 	iconv_t cd = iconv_open("UTF-8", "GBK");
@@ -358,6 +362,33 @@ static bool fsGbkToUtf8(const char *in, std::string &out)
 #endif
 }
 
+static bool fsGbkToUtf8(const char *in, std::string &out)
+{
+	static std::mutex cacheLock;
+	static std::map<std::string, std::string> cache;
+
+	std::string key(in);
+	{
+		std::lock_guard<std::mutex> lock(cacheLock);
+		std::map<std::string, std::string>::const_iterator it = cache.find(key);
+		if (it != cache.end()) {
+			out = it->second;
+			return !out.empty();
+		}
+	}
+
+	std::string decoded;
+	bool ok = fsGbkToUtf8Uncached(in, decoded);
+
+	{
+		std::lock_guard<std::mutex> lock(cacheLock);
+		cache[key] = ok ? decoded : std::string();
+	}
+
+	out = decoded;
+	return ok;
+}
+
 /* Compare the entry directory against a (possibly UTF-8) request and return
  * the UTF-8 spelling that matched. `want` is the caller's basename (already
  * lower case when the path cache is active); `wantN` is the byte prefix to
@@ -379,7 +410,14 @@ static bool fsMatchEntryName(const char *raw, const char *want, size_t wantN,
 		}
 	}
 
-	if (!allowAlias || !fsHasNonAscii(raw))
+	bool wantNonAscii = false;
+	for (size_t i = 0; i < wantN; ++i)
+		if (static_cast<unsigned char>(want[i]) >= 0x80) {
+			wantNonAscii = true;
+			break;
+		}
+
+	if (!allowAlias || !wantNonAscii || !fsHasNonAscii(raw))
 		return false;
 
 	std::string decoded;
