@@ -67,3 +67,23 @@
   1) 引擎 `134101f` 的 `fsResolveDirAlias` 目录别名解析会破坏输入/场景判定 → 暂用 `403682b`；
   2) `tools/pksa_android_compat.rb` 的 `File.exist?`/`Dir.glob` 覆盖会破坏标题交互 → 默认不加载（已从 zip 移除）。
 - **审计文档**：docs/14（引擎 25 项，P0 GIF 崩溃等已修）、docs/15（壳/打包 38 项，含触摸/输入定位全过程）、docs/16（脚本 22 项）。
+
+## 审计交付状态（2026-12-03 05:3x）与交接（本会话工具预算耗尽）
+
+### 已完成（可证据追溯）
+- 三份审计文档：docs/14（引擎 25 项）/ docs/15（壳与打包 38 项）/ docs/16（脚本 22 项），全部带 文件:行 证据。
+- 已修并验证：引擎 P0（GIF 越界抛指针→terminate）、P1（GBK 别名/FileInt 幂等）、`System.listdir`；
+  壳层 P0（`.part` 从不 rename、缺 configChanges）、API30 备份恢复、打包契约校验；
+  沉浸式全屏（无状态栏/导航栏）；免复制挂载（首启 2.3s、省 1GB）。
+- 可用包：`work/PKSA-final-oldeng.apk`（vc10368）：免复制 + 全屏 + 跳过文字过场 + extguard + ext 目录，
+  真机已验证**冷启动全屏、标题正常、按确认进存档菜单**（work/shots/final-oldeng.png、work-menu.png）。
+
+### 未完成（已精确定位，附最小复现与修复方向）
+1. 引擎 `38f2a64`/`e3fea44` 批次（listdir 绑定 / FileInt pos-seek-close 重写）导致标题菜单确认后无效 →
+   从 `403682b` 基线二分：先禁 listdir 绑定，再回退 FileInt 重写。
+2. fd 模式下**读档/新游戏后回到标题**（菜单可进、进游戏失败）→ 先验证 copy 模式是否同样；
+   再查 `ensureRuntimeDirs` 物化样例存档与 `PHYSFS_setWriteDir` 的写路径是否与游戏 `存档/` 读取一致。
+3. `pksa_android_compat.rb` 已移除，仅需把「写模式自动 mkdir -p」做成安全子集单独加载。
+
+### 交接顺序
+先修 1（否则所有交互验证都不可靠）→ 再修 2 → 最后重跑 docs/14 V1–V12 与 docs/15 待验项 → 更新 README → 出最终包。
