@@ -823,6 +823,10 @@ struct GraphicsPrivate {
     
     Vec2i integerScaleFactor;
     TEXFBO integerScaleBuffer;
+    /* SA: letterbox background behind the 4:3 game frame (side bars). */
+    TEXFBO letterbox;
+    bool letterboxLoaded;
+    bool letterboxTried;
     bool integerScaleActive;
     bool integerLastMileScaling;
     
@@ -847,6 +851,8 @@ struct GraphicsPrivate {
     last_update(0), last_avg_update(0), backingScaleFactor(1), integerScaleFactor(0, 0),
     integerScaleActive(rtData->config.integerScaling.active),
     integerLastMileScaling(rtData->config.integerScaling.lastMileScaling) {
+        letterboxLoaded = false;
+        letterboxTried = false;
         avgFPSData = std::vector<unsigned long long>();
         avgFPSLock = SDL_CreateMutex();
         glResourceLock = SDL_CreateMutex();
@@ -1081,6 +1087,42 @@ struct GraphicsPrivate {
                               !forceNearestNeighbor && threadData->config.smoothScaling);
     }
     
+    void ensureLetterbox() {
+        if (letterboxTried) {
+            return;
+        }
+        letterboxTried = true;
+        struct Handler : FileSystem::OpenHandler {
+            SDL_Surface *surface;
+            Handler() : surface(0) {}
+            bool tryRead(SDL_RWops &ops, const char *) override {
+                surface = IMG_Load_RW(&ops, 1);
+                return surface != 0;
+            }
+        } h;
+        try {
+            shState->fileSystem().openRead(h, "Graphics/Pictures/pksa_letterbox");
+        } catch (...) {
+            return;
+        }
+        if (!h.surface) {
+            return;
+        }
+        SDL_Surface *conv = SDL_ConvertSurfaceFormat(h.surface, SDL_PIXELFORMAT_ABGR8888, 0);
+        SDL_FreeSurface(h.surface);
+        if (!conv) {
+            return;
+        }
+        TEXFBO::init(letterbox);
+        TEXFBO::allocEmpty(letterbox, conv->w, conv->h);
+        TEX::bind(letterbox.tex);
+        TEX::uploadImage(conv->w, conv->h, conv->pixels, GL_RGBA);
+        letterbox.width = conv->w;
+        letterbox.height = conv->h;
+        SDL_FreeSurface(conv);
+        letterboxLoaded = true;
+    }
+
     void redrawScreen() {
         screen.composite();
         
@@ -1132,6 +1174,25 @@ struct GraphicsPrivate {
          * blitted opaque on top. */
         gl.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         gl.Clear(GL_COLOR_BUFFER_BIT);
+        ensureLetterbox();
+        if (letterboxLoaded) {
+            /* cover-scale: crop the source so the art keeps its aspect ratio
+             * and fills the window behind the game frame. */
+            IntRect src(0, 0, letterbox.width, letterbox.height);
+            const float winAR = (float) winSize.x / (float) winSize.y;
+            const float imgAR = (float) letterbox.width / (float) letterbox.height;
+            if (imgAR > winAR) {
+                int w = (int) (letterbox.height * winAR);
+                src.x = (letterbox.width - w) / 2;
+                src.w = w;
+            } else {
+                int h = (int) (letterbox.width / winAR);
+                src.y = (letterbox.height - h) / 2;
+                src.h = h;
+            }
+            GLMeta::blitSource(letterbox);
+            GLMeta::blitRectangle(src, IntRect(0, 0, winSize.x, winSize.y), true);
+        }
         metaBlitBufferFlippedScaled(sourceSize);
         
         GLMeta::blitEnd();
