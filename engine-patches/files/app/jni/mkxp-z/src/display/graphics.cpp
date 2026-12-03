@@ -1201,7 +1201,10 @@ struct GraphicsPrivate {
                 src.h = h;
             }
             GLMeta::blitSource(letterbox);
-            GLMeta::blitRectangle(src, IntRect(0, 0, winSize.x, winSize.y), true);
+            /* Flip vertically: the game frame is blitted with a negative
+             * height (GL texture origin is bottom-left), so an unflipped
+             * background rendered upside down. */
+            GLMeta::blitRectangle(src, IntRect(0, winSize.y, winSize.x, -winSize.y), true);
             /* Restore the game frame as the blit source; blitSource above
              * replaced it and metaBlitBufferFlippedScaled only issues the
              * rectangle. */
