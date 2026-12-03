@@ -74,6 +74,15 @@ public final class PksaSplashOverlay {
                     FrameLayout.LayoutParams.MATCH_PARENT));
             decor.addView(iv);
             sOverlay = iv;
+            /* Fallback: the native first-frame callback runs on an SDL thread
+             * where FindClass() can return null (no Java class loader), so
+             * also remove the overlay after 10s no matter what. */
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    dismiss();
+                }
+            }, 10000);
         } catch (Throwable ignored) {
         }
     }
