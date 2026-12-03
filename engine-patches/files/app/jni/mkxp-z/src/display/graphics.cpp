@@ -1192,6 +1192,13 @@ struct GraphicsPrivate {
             }
             GLMeta::blitSource(letterbox);
             GLMeta::blitRectangle(src, IntRect(0, 0, winSize.x, winSize.y), true);
+            /* Restore the game frame as the blit source; blitSource above
+             * replaced it and metaBlitBufferFlippedScaled only issues the
+             * rectangle. */
+            if (integerScaleActive)
+                GLMeta::blitSource(integerScaleBuffer);
+            else
+                GLMeta::blitSource(screen.getPP().frontBuffer());
         }
         metaBlitBufferFlippedScaled(sourceSize);
         
