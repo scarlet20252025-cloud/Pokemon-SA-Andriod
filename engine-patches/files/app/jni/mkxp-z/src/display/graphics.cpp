@@ -21,13 +21,6 @@
 
 #include "graphics.h"
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define MKXPDBG(...) __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG", __VA_ARGS__)
-#else
-#define MKXPDBG(...) do {} while (0)
-#endif
-
 #ifdef MKXPZ_PORTABLE
 #include "portable/touchoverlay.h"
 #endif
@@ -962,73 +955,27 @@ struct GraphicsPrivate {
     }
     
     void checkResize(bool skipIntScaleBuffer = false) {
-        bool posted = threadData->windowSizeMsg.poll(winSize);
-        /* Query the actual size in pixels, not units */
-        Vec2i drawableSize(winSize);
-        if (posted)
+        if (threadData->windowSizeMsg.poll(winSize)) {
+            /* Query the actual size in pixels, not units */
+            Vec2i drawableSize(winSize);
             threadData->drawableSizeMsg.poll(drawableSize);
-
-        /* Android first-launch fix: the DeployActivity(portrait) ->
-         * MainActivity(landscape) surface transition can leave SDL's cached
-         * window size at a stale / transitional value, and the Java resize
-         * pushes (nativeSetScreenResolution / onNativeResize) may fire before
-         * the SDL window exists or has keyboard focus, so no later
-         * SDL_WINDOWEVENT_SIZE_CHANGED arrives to correct it. The posted
-         * windowSizeMsg / drawableSizeMsg then latch that stale size forever
-         * (until a background/resume round-trip re-triggers surfaceChanged).
-         * Re-query the live window and drawable (EGL / ANativeWindow) size on
-         * every check and prefer the larger, mirroring the SAplay fork's
-         * GraphicsPrivate::queryRealWindowSize / pickLarger, so the very first
-         * frame self-corrects without relying on the resize event. */
-        Vec2i liveWin(0, 0), liveDrw(0, 0);
-        if (threadData->window) {
-            SDL_GetWindowSize(threadData->window, &liveWin.x, &liveWin.y);
-            SDL_GL_GetDrawableSize(threadData->window, &liveDrw.x, &liveDrw.y);
-        }
-        const bool haveWin = liveWin.x > 0 && liveWin.y > 0;
-        const bool haveDrw = liveDrw.x > 0 && liveDrw.y > 0;
-        if (haveWin || haveDrw) {
-            /* Pick the WHOLE larger vector (by area), never mix components:
-             * the drawable (EGL surface) is the live authoritative pixel size,
-             * while SDL's cached window size can be a stale transitional value
-             * during the portrait->landscape rotation. On HiDPI the drawable is
-             * also the larger one, so this doubles as the units->pixels pick. */
-            Vec2i real;
-            if (haveWin && haveDrw) {
-                const long long aWin = (long long)liveWin.x * liveWin.y;
-                const long long aDrw = (long long)liveDrw.x * liveDrw.y;
-                real = (aDrw >= aWin) ? liveDrw : liveWin;
-            } else {
-                real = haveDrw ? liveDrw : liveWin;
-            }
-            backingScaleFactor = haveWin ? std::max(1, liveDrw.x / liveWin.x) : 1;
-            if (real != winSize)
-                posted = true;
-            winSize = real;
-            drawableSize = real;
-        } else if (posted) {
+            
             backingScaleFactor = drawableSize.x / winSize.x;
             winSize = drawableSize;
+            
+            /* Make sure integer buffers are rebuilt before screen offsets are
+             * calculated so we have the final allocated buffer size ready */
+            if (integerScaleActive && findHighestIntegerScale() && !skipIntScaleBuffer)
+                rebuildIntegerScaleBuffer();
+            
+            /* some GL drivers change the viewport on window resize */
+            glState.viewport.refresh();
+            recalculateScreenSize(threadData);
+            updateScreenResoRatio(threadData);
+            
+            SDL_Rect screen = {scOffset.x, scOffset.y, scSize.x, scSize.y};
+            threadData->ethread->notifyGameScreenChange(screen);
         }
-
-        if (!posted)
-            return;
-
-        /* Make sure integer buffers are rebuilt before screen offsets are
-         * calculated so we have the final allocated buffer size ready */
-        if (integerScaleActive && findHighestIntegerScale() && !skipIntScaleBuffer)
-            rebuildIntegerScaleBuffer();
-
-        /* some GL drivers change the viewport on window resize */
-        glState.viewport.refresh();
-        recalculateScreenSize(threadData);
-        updateScreenResoRatio(threadData);
-        MKXPDBG("checkResize liveWin=%dx%d liveDrw=%dx%d win=%dx%d scSize=%dx%d scOffset=%dx%d bsf=%d posted=%d",
-                liveWin.x, liveWin.y, liveDrw.x, liveDrw.y, winSize.x, winSize.y,
-                scSize.x, scSize.y, scOffset.x, scOffset.y, backingScaleFactor, (int)posted);
-
-        SDL_Rect screen = {scOffset.x, scOffset.y, scSize.x, scSize.y};
-        threadData->ethread->notifyGameScreenChange(screen);
     }
     
     void checkShutDownReset() {
@@ -1127,7 +1074,11 @@ struct GraphicsPrivate {
             sourceSize = scRes;
         }
         
-        FBO::clear();
+        /* SA: clear the window with alpha 0 so the shell's letterbox
+         * background (window drawable) shows through the side bars. The game
+         * frame itself is blitted opaque on top. */
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
         metaBlitBufferFlippedScaled(sourceSize);
         
         GLMeta::blitEnd();
