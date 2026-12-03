@@ -1291,6 +1291,7 @@ unsigned long long Graphics::lastUpdate() {
 }
 
 #ifdef __ANDROID__
+#include <jni.h>
 #include <SDL_system.h>
 static bool pksaSplashDone = false;
 static void pksaDismissSplash() {
