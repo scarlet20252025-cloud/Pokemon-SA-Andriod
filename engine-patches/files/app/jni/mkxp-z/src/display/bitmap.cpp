@@ -19,6 +19,7 @@
  ** along with mkxp.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <chrono>
 #include "bitmap.h"
 
 #ifdef __ANDROID__
@@ -472,6 +473,7 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
 
 Bitmap::Bitmap(const char *filename)
 {
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     BitmapOpenHandler handler;
     shState->fileSystem().openRead(handler, filename);
     
@@ -634,6 +636,13 @@ Bitmap::Bitmap(const char *filename)
     }
     
     p->addTaintedArea(rect());
+    {
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        if (ms >= 20.0)
+            __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG",
+                                "Bitmap %.1fms '%s'", ms, filename);
+    }
 }
 
 Bitmap::Bitmap(int width, int height)
