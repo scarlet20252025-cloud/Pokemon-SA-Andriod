@@ -1290,6 +1290,28 @@ unsigned long long Graphics::lastUpdate() {
     return p->last_update;
 }
 
+#ifdef __ANDROID__
+#include <SDL_system.h>
+static bool pksaSplashDone = false;
+static void pksaDismissSplash() {
+    if (pksaSplashDone)
+        return;
+    pksaSplashDone = true;
+    JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
+    if (!env)
+        return;
+    jclass cls = env->FindClass("com/saplay/rpgm/PksaSplashOverlay");
+    if (!cls)
+        return;
+    jmethodID mid = env->GetStaticMethodID(cls, "dismiss", "()V");
+    if (mid)
+        env->CallStaticVoidMethod(cls, mid);
+    env->DeleteLocalRef(cls);
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+#endif
+
 void Graphics::update(bool checkForShutdown) {
     p->threadData->rqWindowAdjust.wait();
     p->last_update = shState->runTime();
@@ -1324,6 +1346,9 @@ void Graphics::update(bool checkForShutdown) {
     
     p->checkResize();
     p->redrawScreen();
+#ifdef __ANDROID__
+    pksaDismissSplash();
+#endif
 }
 
 void Graphics::freeze() {
