@@ -140,6 +140,7 @@ if (-not $FromUnsigned) {
     Copy-Item "$repo\app-shell\src\com\saplay\rpgm\PksaImmersive.java" $srcRoot -Force
     Copy-Item "$repo\app-shell\src\com\saplay\rpgm\PksaBackground.java" $srcRoot -Force
     Copy-Item "$repo\app-shell\src\com\saplay\rpgm\PksaGamepadAlpha.java" $srcRoot -Force
+    Copy-Item "$repo\app-shell\src\com\saplay\rpgm\PksaSettingsDialog.java" $srcRoot -Force
     Copy-Item "$repo\app-shell\stubs\com\saplay\rpgm\GameLibrary.java" $srcRoot -Force
     Copy-Item "$repo\app-shell\stubs\com\saplay\rpgm\MainActivity.java" $srcRoot -Force
     $srcs = @(
@@ -147,6 +148,7 @@ if (-not $FromUnsigned) {
         "$srcRoot\PksaImmersive.java",
         "$srcRoot\PksaBackground.java",
         "$srcRoot\PksaGamepadAlpha.java",
+        "$srcRoot\PksaSettingsDialog.java",
         "$srcRoot\GameLibrary.java",
         "$srcRoot\MainActivity.java"
     )
