@@ -588,6 +588,9 @@ int main(int argc, char *argv[])
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	/* SA: request an 8-bit alpha channel so the window clear (alpha 0) can
+	 * reveal the shell's letterbox background behind the 4:3 game frame. */
+	SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
 
 	// LoadLibrary properly initializes EGL, it won't work otherwise.
 	// Doesn't completely do it though, needs a small patch to SDL
