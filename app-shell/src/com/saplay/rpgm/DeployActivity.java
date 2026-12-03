@@ -646,7 +646,12 @@ public class DeployActivity extends Activity {
                         idx.roots.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
                     }
                     if (name.startsWith("截图/") || name.startsWith("存档/")
-                            || name.startsWith("Save/")) {
+                            || name.startsWith("Save/") || name.startsWith("Fonts/")) {
+                        /* Fonts/ is materialized too: reading the 3-9MB CJK TTFs
+                         * through the fd-mounted zip costs ~1.5s per Font init
+                         * in fd mode (8 panels => 12s load menu). A local copy
+                         * in files/game/Fonts wins the search path and cuts it
+                         * to ~100ms. ~31MB, one-time on first deploy. */
                         idx.writable.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
                     }
                 }

@@ -90,7 +90,7 @@ if (-not $FromUnsigned) {
         $man = "$work\AndroidManifest.xml"
         $m = [System.IO.File]::ReadAllText($man)
         if ($m -notmatch 'android:debuggable=') {
-            $m = $m -replace '<application ', '<application android:debuggable="true" ', 1
+            $m = $m -replace '<application ', '<application android:debuggable="true" '
             [System.IO.File]::WriteAllText($man, $m)
             Write-Output '  android:debuggable=true (diagnostic only)'
         }

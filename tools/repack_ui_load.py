@@ -132,6 +132,30 @@ def patch_ui_load(src):
         "      @sprites[\"panel#{i}\"].y = y\n      @sprites[\"panel#{i}\"].pbRefresh\n",
         "      @sprites[\"panel#{i}\"].y = y\n",
     )
+    # Diagnostic timing (see pksa_timing.log in files/game).
+    sub(
+        "  def pbStartScene(commands, show_continue, trainer, frame_count, stats, map_id)\n    @commands = commands",
+        "  def pbStartScene(commands, show_continue, trainer, frame_count, stats, map_id)\n    pksa_t0 = Time.now\n    @commands = commands",
+    )
+    sub(
+        '    @sprites["cmdwindow"].visible  = false\n  end',
+        '    @sprites["cmdwindow"].visible  = false\n'
+        '    begin\n'
+        '      File.open("pksa_timing.log", "a") { |f| f.puts("pbStartScene #{((Time.now - pksa_t0) * 1000).round}ms") }\n'
+        '    rescue Exception\n'
+        '    end\n'
+        '  end',
+    )
+    sub(
+        '    addBackgroundOrColoredPlane(@sprites, "background", "loadbg#{id+1}", Color.new(248, 248, 248), @viewport)',
+        '    addBackgroundOrColoredPlane(@sprites, "background", "loadbg#{id+1}", Color.new(248, 248, 248), @viewport)\n'
+        '    begin; File.open("pksa_timing.log","a"){|f| f.puts("  bg #{((Time.now-pksa_t0)*1000).round}ms")}; rescue Exception; end',
+    )
+    sub(
+        '    @sprites["cmdwindow"] = Window_CommandPokemon.new([])',
+        '    begin; File.open("pksa_timing.log","a"){|f| f.puts("  panels #{((Time.now-pksa_t0)*1000).round}ms")}; rescue Exception; end\n'
+        '    @sprites["cmdwindow"] = Window_CommandPokemon.new([])',
+    )
     return src
 
 
