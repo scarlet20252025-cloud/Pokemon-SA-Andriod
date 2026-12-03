@@ -395,10 +395,22 @@ public final class PksaSettingsDialog {
         int h = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.72f);
         scroll.setLayoutParams(new android.view.ViewGroup.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT, h));
-        new AlertDialog.Builder(activity)
+        AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("宝可梦SA 设置")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
                 .show();
+        /* setView() replaces the view's LayoutParams with a wrap-content one, so
+         * the height must be re-applied after show() or the sheet cannot
+         * scroll and the lower entries stay clipped. */
+        try {
+            android.view.ViewGroup.LayoutParams lp = scroll.getLayoutParams();
+            if (lp != null) {
+                lp.height = h;
+                scroll.setLayoutParams(lp);
+                scroll.requestLayout();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 }
