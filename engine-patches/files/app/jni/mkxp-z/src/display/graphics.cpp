@@ -1303,22 +1303,12 @@ Java_com_saplay_rpgm_PksaSplashOverlay_nativeFirstFrameDone(JNIEnv *, jclass)
 {
     return pksaFirstFrame ? JNI_TRUE : JNI_FALSE;
 }
+/* The Java side polls nativeFirstFrameDone() (PksaSplashOverlay), so no JNI
+ * call is made from this SDL thread: FindClass() here returns null and leaves
+ * a pending ClassNotFoundException, which aborts the VM ("No pending exception
+ * expected"). Only flip the flag. */
 static void pksaDismissSplash() {
-    if (pksaSplashDone)
-        return;
     pksaSplashDone = true;
-    JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
-    if (!env)
-        return;
-    jclass cls = env->FindClass("com/saplay/rpgm/PksaSplashOverlay");
-    if (!cls)
-        return;
-    jmethodID mid = env->GetStaticMethodID(cls, "dismiss", "()V");
-    if (mid)
-        env->CallStaticVoidMethod(cls, mid);
-    env->DeleteLocalRef(cls);
-    if (env->ExceptionCheck())
-        env->ExceptionClear();
 }
 #endif
 
