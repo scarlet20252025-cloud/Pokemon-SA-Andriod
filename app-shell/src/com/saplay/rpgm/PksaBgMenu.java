@@ -61,6 +61,9 @@ public final class PksaBgMenu {
             }
             Toast.makeText(a, black ? "背景：纯黑（重启游戏后生效）" : "背景：默认图（重启游戏后生效）",
                     Toast.LENGTH_SHORT).show();
+            /* Keep the window background (and the splash overlay source) in
+             * sync immediately so a later restart never flashes the old art. */
+            PksaBackground.apply(a);
         } catch (Throwable ignored) {
         }
     }

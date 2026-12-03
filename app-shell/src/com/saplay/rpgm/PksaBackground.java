@@ -42,6 +42,19 @@ public final class PksaBackground {
                 }
             }
             if (bmp == null) {
+                /* Menu background switch writes files/game/pksa_bg_user.png;
+                 * the window background must follow it or the first frame still
+                 * shows the old art. */
+                try {
+                    java.io.File user = new java.io.File(activity.getFilesDir(),
+                            "game/pksa_bg_user.png");
+                    if (user.isFile()) {
+                        bmp = BitmapFactory.decodeFile(user.getAbsolutePath());
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (bmp == null) {
                 try {
                     bmp = BitmapFactory.decodeStream(activity.getAssets().open("letterbox.jpg"));
                 } catch (Throwable ignored) {
@@ -91,5 +104,47 @@ public final class PksaBackground {
         } catch (Throwable ignored) {
         }
         apply(activity);
+    }
+
+    /* Background switch used by the stock settings dialog. */
+    public static android.view.View.OnClickListener bgClickListener(final Activity activity,
+                                                                     final boolean black) {
+        return new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                setMode(activity, black);
+            }
+        };
+    }
+
+    /** black=true writes a pure-black override; false removes it (default art). */
+    public static void setMode(Activity activity, boolean black) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            java.io.File f = new java.io.File(activity.getFilesDir(), "game/pksa_bg_user.png");
+            if (black) {
+                java.io.File dir = f.getParentFile();
+                if (dir != null && !dir.isDirectory()) {
+                    dir.mkdirs();
+                }
+                Bitmap bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+                c.drawColor(android.graphics.Color.BLACK);
+                java.io.FileOutputStream os = new java.io.FileOutputStream(f);
+                try {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+                } finally {
+                    os.close();
+                    bmp.recycle();
+                }
+            } else if (f.exists()) {
+                f.delete();
+            }
+            String msg = black ? "背景：纯黑（重启游戏后生效）" : "背景：默认图（重启游戏后生效）";
+            android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
     }
 }
