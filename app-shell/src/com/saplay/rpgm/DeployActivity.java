@@ -220,18 +220,11 @@ public class DeployActivity extends Activity {
         }
         dialog.setMessage("首次启动需部署" + sizeHint + " 数据（直接读取 APK 内 zip，无需复制），请保持前台等待…");
         dialog.setCancelable(false);
-        try {
-            dialog.show();
-        } catch (Throwable t) {
-            // Window token rejected (activity already going away). Release the
-            // one-deploy lock so the next launch can retry instead of being
-            // permanently blocked by sDeploying.
-            Log.e(TAG, "cannot show deploy dialog", t);
-            sDeploying.set(false);
-            dismissDialog();
-            finish();
-            return;
-        }
+        /* Silent deploy: no progress dialog. The bootstrap + Fonts/ materialize
+         * takes 1-2s in fd mode; a dialog that flashes for under a second
+         * looked like a glitch, so the window stays blank and the deploy
+         * thread runs quietly. The dialog object is kept (never shown) so the
+         * existing setMessage/dismiss call sites stay valid. */
         final int fvc = vc;
         new Thread(new Runnable() {
             @Override
