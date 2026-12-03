@@ -1294,6 +1294,15 @@ unsigned long long Graphics::lastUpdate() {
 #include <jni.h>
 #include <SDL_system.h>
 static bool pksaSplashDone = false;
+static int pksaFpsFrames = 0;
+static Uint32 pksaFpsLast = 0;
+static bool pksaFirstFrame = false;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_saplay_rpgm_PksaSplashOverlay_nativeFirstFrameDone(JNIEnv *, jclass)
+{
+    return pksaFirstFrame ? JNI_TRUE : JNI_FALSE;
+}
 static void pksaDismissSplash() {
     if (pksaSplashDone)
         return;
@@ -1348,7 +1357,17 @@ void Graphics::update(bool checkForShutdown) {
     p->checkResize();
     p->redrawScreen();
 #ifdef __ANDROID__
+    pksaFirstFrame = true;
     pksaDismissSplash();
+    ++pksaFpsFrames;
+    Uint32 now = SDL_GetTicks();
+    if (pksaFpsLast == 0)
+        pksaFpsLast = now;
+    else if (now - pksaFpsLast >= 1000) {
+        MKXPDBG("fps=%d", pksaFpsFrames * 1000 / (int) (now - pksaFpsLast));
+        pksaFpsFrames = 0;
+        pksaFpsLast = now;
+    }
 #endif
 }
 
