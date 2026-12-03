@@ -68,6 +68,12 @@ if (-not $FromUnsigned) {
     }
     if ($LASTEXITCODE -ne 0) { throw 'patch_sdl_windowstyle.py failed' }
 
+    if ($Mode -eq 'deploy') {
+        Write-Output '[1a2b] drop all-files access gate (deploy keeps data in files/game)'
+        & python "$repo\tools\patch_no_allfiles.py"
+        if ($LASTEXITCODE -ne 0) { throw 'patch_no_allfiles.py failed' }
+    }
+
     if ($TouchDebug) {
         Write-Output '[1a3] touch-chain logging (diagnostic only)'
         & python "$repo\tools\patch_touch_debug.py"

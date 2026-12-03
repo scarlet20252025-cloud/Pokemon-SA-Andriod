@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="10363" android:versionName="1.3.0" android:compileSdkVersion="33" android:compileSdkVersionCodename="13" android:installLocation="auto" package="com.saplay.rpgm" platformBuildVersionCode="33" platformBuildVersionName="13">
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="10368" android:versionName="1.3.0" android:compileSdkVersion="33" android:compileSdkVersionCodename="13" android:installLocation="auto" package="com.saplay.rpgm" platformBuildVersionCode="33" platformBuildVersionName="13">
     <uses-permission android:maxSdkVersion="29" android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
