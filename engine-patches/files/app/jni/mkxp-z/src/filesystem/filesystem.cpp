@@ -38,6 +38,8 @@
 #include "zipassetio.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <dirent.h>
 #include <map>
 #include <mutex>
@@ -659,6 +661,13 @@ static PHYSFS_EnumerateCallbackResult listDirEnumCB(void *d, const char *,
 	return PHYSFS_ENUM_OK;
 }
 
+/* Diagnostic timers (E-level only; vivo drops i/d). These answer "where do
+ * menu stalls spend time": openRead vs listDir. Counters are cumulative. */
+static std::atomic<uint64_t> gPksaOpenNs(0);
+static std::atomic<uint64_t> gPksaOpenN(0);
+static std::atomic<uint64_t> gPksaListNs(0);
+static std::atomic<uint64_t> gPksaListN(0);
+
 struct FileSystemPrivate {
   /* Maps: lower case full filepath,
    * To:   mixed case full filepath */
@@ -798,6 +807,7 @@ void FileSystem::setUtf8Aliases(bool enable) {
 }
 
 void FileSystem::listDir(const char *path, std::vector<std::string> &out) {
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     out.clear();
 
     bool ok = false;
@@ -832,6 +842,16 @@ void FileSystem::listDir(const char *path, std::vector<std::string> &out) {
     /* docs/14 §4.1: always log, success or not, for the on-device criteria. */
     __android_log_print(ANDROID_LOG_ERROR, "PKSA-Deploy",
                         "listdir %s -> %d", path ? path : "", (int) out.size());
+    {
+        const uint64_t dt = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        const uint64_t n = ++gPksaListN;
+        const uint64_t total = (gPksaListNs += dt);
+        if (n % 20 == 0)
+            __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG",
+                                "listDir n=%llu avg=%.2fms",
+                                (unsigned long long) n, (double) total / 1e6 / (double) n);
+    }
 #endif
 }
 
@@ -1610,6 +1630,7 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
 
 void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
                              bool freeOnClose) {
+  const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 
   std::string norm = normalize(filename, 0, 0);
   PHYSFS_File *handle = PHYSFS_openRead(norm.c_str());
@@ -1624,6 +1645,16 @@ void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
     throw Exception(Exception::NoFileError, "%s", filename);
 
   initReadOps(handle, ops, freeOnClose);
+  {
+    const uint64_t dt = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    const uint64_t n = ++gPksaOpenN;
+    const uint64_t total = (gPksaOpenNs += dt);
+    if (n % 50 == 0)
+      __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG",
+                          "openRead n=%llu avg=%.2fms",
+                          (unsigned long long) n, (double) total / 1e6 / (double) n);
+  }
     return;
 }
 
