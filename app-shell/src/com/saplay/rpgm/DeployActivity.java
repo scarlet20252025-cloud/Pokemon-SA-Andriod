@@ -118,6 +118,13 @@ public class DeployActivity extends Activity {
         } catch (Throwable t) {
             Log.w(TAG, "immersive setup failed", t);
         }
+        // Letterbox art from the very first screen: the window background shows
+        // while the deploy/bootstrap runs, before the engine ever draws.
+        try {
+            PksaBackground.apply(this);
+        } catch (Throwable t) {
+            Log.w(TAG, "background setup failed", t);
+        }
         final File target = new File(getFilesDir(), "game");
         final File zip = new File(getFilesDir(), ZIP_NAME);
         final File fdAttemptFlag = new File(target, FD_ATTEMPT_FLAG);
