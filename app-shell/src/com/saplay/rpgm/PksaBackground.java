@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
+import android.util.Log;
 
 /**
  * Letterbox background: an image drawn behind the 4:3 game frame so the side
@@ -47,12 +48,15 @@ public final class PksaBackground {
                 }
             }
             if (bmp == null) {
+                Log.e("PKSA-BG", "no bitmap (path=" + path + ")");
                 return;
             }
             BitmapDrawable d = new BitmapDrawable(activity.getResources(), bmp);
             d.setAlpha(alpha);
             activity.getWindow().setBackgroundDrawable(d);
-        } catch (Throwable ignored) {
+            Log.e("PKSA-BG", "apply ok alpha=" + alpha + " path=" + path + " bmp=" + bmp.getWidth() + "x" + bmp.getHeight());
+        } catch (Throwable t) {
+            Log.e("PKSA-BG", "apply failed", t);
         }
     }
 
