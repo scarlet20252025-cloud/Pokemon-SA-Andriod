@@ -142,6 +142,31 @@ public final class PksaImmersive {
                 decor.setSystemUiVisibility(0);
             }
         }
+
+        // fd-mode cold start can leave SDL's keyboard focus NULL even though the
+        // Android window is focused (dumpsys input shows MainActivity as the
+        // focused window, but keyevent / virtual-key input is dropped by SDL).
+        // Re-assert focus once the surface is up; idempotent and safe to repeat.
+        try {
+            final Activity act = activity;
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        View d = act.getWindow().getDecorView();
+                        d.setFocusableInTouchMode(true);
+                        d.requestFocus();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        Class<?> sdl = Class.forName("org.libsdl.app.SDLActivity");
+                        sdl.getMethod("nativeFocusChanged", boolean.class).invoke(null, true);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 1500);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean isImmersive(Context context) {
