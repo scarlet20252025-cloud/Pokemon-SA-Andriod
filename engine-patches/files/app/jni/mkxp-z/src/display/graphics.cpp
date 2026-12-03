@@ -1130,8 +1130,8 @@ struct GraphicsPrivate {
         /* SA: clear the window with alpha 0 so the shell letterbox art
          * (window background) shows through the side bars; the game frame is
          * blitted opaque on top. */
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        gl.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        gl.Clear(GL_COLOR_BUFFER_BIT);
         metaBlitBufferFlippedScaled(sourceSize);
         
         GLMeta::blitEnd();
