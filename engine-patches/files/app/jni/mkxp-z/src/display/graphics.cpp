@@ -1100,10 +1100,20 @@ struct GraphicsPrivate {
                 return surface != 0;
             }
         } h;
+        /* Prefer a user-supplied image in the writable cwd (files/game/
+         * pksa_bg_user.png, dropped there by the settings UI), then the
+         * packaged default. cwd wins the PHYSFS search path. */
         try {
-            shState->fileSystem().openRead(h, "Graphics/Pictures/pksa_letterbox");
+            shState->fileSystem().openRead(h, "pksa_bg_user");
         } catch (...) {
-            return;
+        }
+        if (!h.surface) {
+            h.surface = 0;
+            try {
+                shState->fileSystem().openRead(h, "Graphics/Pictures/pksa_letterbox");
+            } catch (...) {
+                return;
+            }
         }
         if (!h.surface) {
             return;
