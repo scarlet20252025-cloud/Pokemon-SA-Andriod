@@ -76,13 +76,13 @@ public final class PksaSplashOverlay {
             sOverlay = iv;
             /* Fallback: the native first-frame callback runs on an SDL thread
              * where FindClass() can return null (no Java class loader), so
-             * also remove the overlay after 10s no matter what. */
+             * also remove the overlay after 6s no matter what (engine usually presents by ~5s). */
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     dismiss();
                 }
-            }, 10000);
+            }, 6000);
         } catch (Throwable ignored) {
         }
     }
