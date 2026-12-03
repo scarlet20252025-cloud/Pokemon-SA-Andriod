@@ -574,8 +574,25 @@ static bool fsResolveDirAlias(const std::string &dir, std::string &out)
 
 /* Resolve a UTF-8 request to the raw (GBK) archive path. Only used after a
  * normal PhysFS open/exists failed and only for non-ASCII basenames. */
+/* GBK->UTF-8 alias cache: lower(utf8 path) -> raw archive path. Without it,
+ * every open of a Chinese-named resource enumerates its whole directory
+ * (fsResolveUtf8Alias), which is what makes menus stall on any CPU. */
+static std::map<std::string, std::string> gGbkAliasCache;
+static std::mutex gGbkAliasCacheLock;
+
 static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
 {
+	{
+		std::string cacheKey(normPath);
+		strTolower(cacheKey);
+		std::lock_guard<std::mutex> lock(gGbkAliasCacheLock);
+		std::map<std::string, std::string>::const_iterator ci = gGbkAliasCache.find(cacheKey);
+		if (ci != gGbkAliasCache.end()) {
+			rawOut = ci->second;
+			return true;
+		}
+	}
+
 	size_t slash = normPath.find_last_of('/');
 	std::string dir = (slash == std::string::npos) ?
 	                  std::string() : normPath.substr(0, slash);
@@ -601,6 +618,12 @@ static bool fsResolveUtf8Alias(const std::string &normPath, std::string &rawOut)
 		return false;
 
 	rawOut = realDir.empty() ? data.rawName : realDir + "/" + data.rawName;
+	{
+		std::string cacheKey(normPath);
+		strTolower(cacheKey);
+		std::lock_guard<std::mutex> lock(gGbkAliasCacheLock);
+		gGbkAliasCache[cacheKey] = rawOut;
+	}
 	return true;
 }
 
@@ -1265,6 +1288,22 @@ static void pathCacheSaveDisk(const std::string &path, uint64_t stamp,
   }
 }
 
+/* Fill the UTF-8 -> raw alias map from the path cache. One pass over ~46k
+ * entries (~6k non-ASCII) at startup instead of a directory scan per open. */
+static void buildGbkAliasCache(FileSystemPrivate *p) {
+	std::lock_guard<std::mutex> lock(gGbkAliasCacheLock);
+	gGbkAliasCache.clear();
+	for (BoostHash<std::string, std::string>::const_iterator it = p->pathCache.cbegin();
+	     it != p->pathCache.cend(); ++it) {
+		const std::string &raw = it->second;
+		if (!fsHasNonAscii(raw)) continue;
+		std::string utf8;
+		if (!fsGbkToUtf8(raw.c_str(), utf8)) continue;
+		strTolower(utf8);
+		gGbkAliasCache[utf8] = raw;
+	}
+}
+
 void FileSystem::createPathCache(bool diskCache) {
   /* A symlinked tree can change behind our back without touching any
    * directory mtime we hash, so keep those memory-only. */
@@ -1283,6 +1322,7 @@ void FileSystem::createPathCache(bool diskCache) {
         if (pathCacheLoadDisk(cachePath, stamp, p)) {
           pathCacheRebuildFileLists(p);
           p->havePathCache = true;
+          buildGbkAliasCache(p);
           return;
         }
         Debug() << "pathCache: disk cache stale or missing, rescanning";
@@ -1299,6 +1339,7 @@ void FileSystem::createPathCache(bool diskCache) {
   PHYSFS_enumerate("", cacheEnumCB, &data);
 
   p->havePathCache = true;
+  buildGbkAliasCache(p);
 
   if (stampOk && !p->diskCachePath.empty())
     pathCacheSaveDisk(p->diskCachePath, stamp, p);
