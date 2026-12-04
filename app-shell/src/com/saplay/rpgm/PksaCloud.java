@@ -234,10 +234,19 @@ public final class PksaCloud {
                         }
                     });
                 } catch (final Throwable t) {
+                    final String msg;
+                    if (t instanceof HttpException && ((HttpException) t).code == 401) {
+                        a.getSharedPreferences(PREFS, 0).edit().remove(KEY_TOKEN).apply();
+                        msg = "登录已失效，请重新登录";
+                    } else if (t instanceof HttpException) {
+                        msg = "服务器返回 HTTP " + ((HttpException) t).code;
+                    } else {
+                        msg = "连接失败，请检查网络";
+                    }
                     MAIN.post(new Runnable() {
                         @Override
                         public void run() {
-                            cb.onSlots(null, t.getMessage());
+                            cb.onSlots(null, msg);
                         }
                     });
                 }
@@ -264,10 +273,24 @@ public final class PksaCloud {
         return new String(getBytes(url), "UTF-8");
     }
 
+    /** HTTP status error (so callers can tell 401 from a dead network). */
+    public static class HttpException extends Exception {
+        public final int code;
+
+        public HttpException(int code, String msg) {
+            super(msg);
+            this.code = code;
+        }
+    }
+
     private static byte[] getBytes(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(20000);
+        int code = c.getResponseCode();
+        if (code >= 400) {
+            throw new HttpException(code, "HTTP " + code);
+        }
         InputStream is = c.getInputStream();
         try {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();

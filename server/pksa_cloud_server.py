@@ -43,6 +43,22 @@ def db():
              created INTEGER NOT NULL)"""
     )
     conn.execute(
+        """CREATE TABLE IF NOT EXISTS tokens(
+             token TEXT PRIMARY KEY,
+             user_id INTEGER NOT NULL,
+             created INTEGER NOT NULL)"""
+    )
+    # One-time migration: keep whatever single token older builds already had.
+    try:
+        conn.execute(
+            """INSERT OR IGNORE INTO tokens(token,user_id,created)
+               SELECT token,id,created FROM users WHERE token IS NOT NULL""")
+        # Clear the legacy column so later connections do not re-seed revoked rows.
+        conn.execute("UPDATE users SET token=NULL")
+        conn.commit()
+    except Exception:
+        pass
+    conn.execute(
         """CREATE TABLE IF NOT EXISTS saves(
              user_id INTEGER NOT NULL,
              slot TEXT NOT NULL,
@@ -89,7 +105,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         conn = db()
         try:
-            row = conn.execute("SELECT id,name FROM users WHERE token=?", (token,)).fetchone()
+            row = conn.execute(
+                "SELECT u.id,u.name FROM tokens t JOIN users u ON u.id=t.user_id "
+                "WHERE t.token=?", (token,)).fetchone()
             return row
         finally:
             conn.close()
@@ -114,15 +132,27 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(409, {"error": "user exists"})
                     salt = secrets.token_hex(16)
                     token = secrets.token_hex(32)
+                    now = int(time.time())
                     conn.execute(
                         "INSERT INTO users(name,salt,hash,token,created) VALUES(?,?,?,?,?)",
-                        (user, salt, pw_hash(pwd, salt), token, int(time.time())))
+                        (user, salt, pw_hash(pwd, salt), token, now))
+                    uid = conn.execute("SELECT id FROM users WHERE name=?", (user,)).fetchone()[0]
+                    conn.execute("INSERT INTO tokens(token,user_id,created) VALUES(?,?,?)",
+                                 (token, uid, now))
                     conn.commit()
                     return self._json(200, {"token": token, "user": user})
                 if not row or pw_hash(pwd, row[1]) != row[2]:
                     return self._json(401, {"error": "bad credentials"})
                 token = secrets.token_hex(32)
-                conn.execute("UPDATE users SET token=? WHERE id=?", (token, row[0]))
+                now = int(time.time())
+                conn.execute("INSERT INTO tokens(token,user_id,created) VALUES(?,?,?)",
+                             (token, row[0], now))
+                # keep the newest 8 tokens per user, drop the rest
+                conn.execute(
+                    """DELETE FROM tokens WHERE user_id=? AND token NOT IN (
+                         SELECT token FROM tokens WHERE user_id=?
+                         ORDER BY created DESC, rowid DESC LIMIT 8)""",
+                    (row[0], row[0]))
                 conn.commit()
                 return self._json(200, {"token": token, "user": user})
             finally:
