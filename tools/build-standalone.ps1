@@ -125,6 +125,11 @@ if (-not $FromUnsigned) {
         }
     }
 
+    Write-Output '[1d] settings icons (tools/fetch-icons.py)'
+    if (-not (Test-Path "$repo\work\saplay-decompiledes\drawable\pksa_ic_cloud.xml")) {
+        & python "$repo	oolsetch-icons.py" | ForEach-Object { "  $_" }
+    }
+
     Write-Output '[2] compile shell classes (javac -> d8)'
     $cls = "$repo\work\deploy-classes"
     if (Test-Path $cls) { Remove-Item $cls -Recurse -Force }

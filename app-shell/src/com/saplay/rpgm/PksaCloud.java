@@ -105,6 +105,7 @@ public final class PksaCloud {
                             .putString(KEY_USER, user)
                             .apply();
                     toast(a, (register ? "注册成功：" : "登录成功：") + user);
+                    PksaSettingsDialog.refresh(a);
                 } catch (Throwable t) {
                     toast(a, "网络错误：" + t.getMessage());
                 }

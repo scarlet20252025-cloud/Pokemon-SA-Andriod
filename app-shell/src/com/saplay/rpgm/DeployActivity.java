@@ -1491,9 +1491,11 @@ public class DeployActivity extends Activity {
         }
         for (File k : kids) {
             String n = k.getName();
-            // 存档/Save = progress; 截图 = player screenshots/errorlog. A
-            // versionCode bump must not wipe either.
-            if (n.equals("存档") || n.equals("Save") || n.equals("截图")) {
+            // 存档/Save = progress; 截图 = player screenshots/errorlog;
+            // pksa_bg_user.png = the player's custom wallpaper. A versionCode
+            // bump must not wipe any of them.
+            if (n.equals("存档") || n.equals("Save") || n.equals("截图")
+                    || n.equals("pksa_bg_user.png")) {
                 continue;
             }
             deleteTree(k);
