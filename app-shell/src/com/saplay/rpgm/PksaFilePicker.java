@@ -119,7 +119,12 @@ public final class PksaFilePicker {
 
     private static void writeToUri(Activity ctx, Uri uri, File src) throws Exception {
         InputStream in = new FileInputStream(src);
-        OutputStream out = ctx.getContentResolver().openOutputStream(uri, "wt");
+        OutputStream out;
+        try {
+            out = ctx.getContentResolver().openOutputStream(uri, "wt");
+        } catch (Throwable modeError) {
+            out = ctx.getContentResolver().openOutputStream(uri);
+        }
         if (out == null) {
             in.close();
             throw new Exception("cannot open output");

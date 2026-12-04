@@ -30,21 +30,23 @@ public final class PksaCloud {
     public static final String KEY_USER = "user";
     public static final String KEY_BASE = "base";
 
-    /* Point this at your server. The pcs LAN host runs the default. */
-    public static final String DEFAULT_BASE = "http://10.13.24.1:18087";
+    /* Point this at your server. The pcs LAN host runs the default.
+     * TEST BUILD: 127.0.0.1 works through `adb reverse tcp:18087 tcp:18087`
+     * when the test phone has no Wi-Fi. Restore the LAN/public address for
+     * the release build. */
+    public static final String DEFAULT_BASE = "http://39.108.93.52:10023";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private PksaCloud() {
     }
 
+    /**
+     * The server address is fixed at build time; there is no in-game editor.
+     * A leftover "base" preference from an older build is ignored on purpose.
+     */
     private static String base(Activity a) {
-        try {
-            String b = a.getSharedPreferences(PREFS, 0).getString(KEY_BASE, null);
-            return b == null || b.isEmpty() ? DEFAULT_BASE : b;
-        } catch (Throwable t) {
-            return DEFAULT_BASE;
-        }
+        return DEFAULT_BASE;
     }
 
     private static void toast(final Activity a, final String msg) {

@@ -29,6 +29,14 @@ public class PksaPickerActivity extends Activity {
                         ? "application/octet-stream" : intent.getStringExtra(EXTRA_TYPE));
                 String name = intent.getStringExtra(SOURCE_FILE);
                 saf.putExtra(Intent.EXTRA_TITLE, name == null ? "save.rxdata" : name);
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        saf.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                                android.net.Uri.parse("content://com.android.externalstorage.documents/"
+                                        + "document/primary%3ADownload"));
+                    } catch (Throwable ignored) {
+                    }
+                }
                 startActivityForResult(saf, 1);
             } else {
                 saf = new Intent(Intent.ACTION_OPEN_DOCUMENT);
