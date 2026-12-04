@@ -206,6 +206,45 @@ public final class PksaCloud {
         }).start();
     }
 
+    /**
+     * Fetch the slot list (name/size/updated) for the settings sheet.
+     * Callback always runs on the main thread.
+     */
+    public interface SlotsCallback {
+        void onSlots(org.json.JSONArray slots, String error);
+    }
+
+    public static void list(final Activity a, final SlotsCallback cb) {
+        final String token = a.getSharedPreferences(PREFS, 0).getString(KEY_TOKEN, null);
+        if (token == null) {
+            cb.onSlots(null, "未登录");
+            return;
+        }
+        final String base = base(a);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String resp = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8"));
+                    final org.json.JSONArray slots = new JSONObject(resp).optJSONArray("slots");
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cb.onSlots(slots, null);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cb.onSlots(null, t.getMessage());
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
     private static byte[] readAll(File f) throws Exception {
         FileInputStream is = new FileInputStream(f);
         try {

@@ -70,6 +70,17 @@ public final class PksaFilePicker {
         }
     }
 
+    /** Pick an image and copy it over files/game/pksa_bg_user.png. */
+    public static void importBackground(Activity activity) {
+        try {
+            Intent i = new Intent(activity, PksaPickerActivity.class);
+            i.putExtra(PksaPickerActivity.EXTRA_MODE, "bg");
+            activity.startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(activity, "选图失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     /** Called from PksaPickerActivity.onActivityResult. */
     public static void onResult(Activity ctx, Intent request, int requestCode,
                                 int resultCode, Intent data) {
@@ -79,6 +90,16 @@ public final class PksaFilePicker {
         Uri uri = data.getData();
         String mode = request.getStringExtra(PksaPickerActivity.EXTRA_MODE);
         try {
+            if ("bg".equals(mode)) {
+                File dest = new File(ctx.getFilesDir(), "game/pksa_bg_user.png");
+                File dir = dest.getParentFile();
+                if (dir != null && !dir.isDirectory()) {
+                    dir.mkdirs();
+                }
+                readFromUri(ctx, uri, dest);
+                Toast.makeText(ctx, "背景已替换，重启游戏后生效", Toast.LENGTH_LONG).show();
+                return;
+            }
             if ("export".equals(mode)) {
                 String src = request.getStringExtra(EXTRA_SOURCE);
                 if (src == null) {

@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -663,6 +664,117 @@ public final class PksaSettingsDialog {
     }
 
     // --------------------------------------------------------------- window ---
+    /** Relaunch the whole process so orientation / fullscreen / wallpaper apply. */
+    private static void restartApp(final Activity a) {
+        try {
+            Intent i = a.getPackageManager().getLaunchIntentForPackage(a.getPackageName());
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+                a.startActivity(i);
+            }
+            a.finishAffinity();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    new Runnable() {
+                        public void run() {
+                            System.exit(0);
+                        }
+                    }, 400);
+        } catch (Throwable t) {
+            try {
+                a.recreate();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** "This needs a restart — restart now?" */
+    private static void confirmRestart(final Activity a, String why) {
+        new AlertDialog.Builder(a)
+                .setTitle("需要重启游戏")
+                .setMessage(why + "\n\n现在重启以立即生效吗？")
+                .setPositiveButton("立即重启", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        restartApp(a);
+                    }
+                })
+                .setNegativeButton("稍后", null)
+                .show();
+    }
+
+    private static String fmtTime(long epochSec) {
+        try {
+            return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(epochSec * 1000L));
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** Fill the cloud-slot list; call again to refresh. */
+    private static void loadSlots(final Activity a, final LinearLayout box) {
+        box.removeAllViews();
+        TextView hint = new TextView(a);
+        hint.setText("加载云端列表…");
+        hint.setTextColor(MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setPadding(dp(a, 14), dp(a, 8), dp(a, 14), dp(a, 8));
+        box.addView(hint);
+
+        PksaCloud.list(a, new PksaCloud.SlotsCallback() {
+            @Override
+            public void onSlots(org.json.JSONArray slots, String error) {
+                box.removeAllViews();
+                if (error != null) {
+                    TextView err = new TextView(a);
+                    err.setText("云端列表获取失败：" + error);
+                    err.setTextColor(0xFFEF7F6F);
+                    err.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    err.setPadding(dp(a, 14), dp(a, 8), dp(a, 14), dp(a, 8));
+                    box.addView(err);
+                    return;
+                }
+                if (slots == null || slots.length() == 0) {
+                    TextView none = new TextView(a);
+                    none.setText("云端还没有存档");
+                    none.setTextColor(MUTED);
+                    none.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    none.setPadding(dp(a, 14), dp(a, 8), dp(a, 14), dp(a, 8));
+                    box.addView(none);
+                    return;
+                }
+                for (int i = 0; i < slots.length(); i++) {
+                    try {
+                        org.json.JSONObject o = slots.getJSONObject(i);
+                        String slot = o.optString("slot", "");
+                        long size = o.optLong("size", 0);
+                        long updated = o.optLong("updated", 0);
+                        LinearLayout line = new LinearLayout(a);
+                        line.setOrientation(LinearLayout.HORIZONTAL);
+                        line.setGravity(Gravity.CENTER_VERTICAL);
+                        line.setPadding(dp(a, 28), dp(a, 7), dp(a, 14), dp(a, 7));
+
+                        TextView name = new TextView(a);
+                        name.setText(slot);
+                        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                        name.setTextColor(TEXT);
+                        name.setLayoutParams(new LinearLayout.LayoutParams(0,
+                                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                        line.addView(name);
+
+                        TextView meta = new TextView(a);
+                        meta.setText(Math.max(1, size / 1024) + " KB · " + fmtTime(updated));
+                        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        meta.setTextColor(MUTED);
+                        line.addView(meta);
+                        box.addView(line);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+    }
+
     private static void setSettingsOpen(Activity a, boolean open) {
         try {
             Field f = a.getClass().getDeclaredField("mSettingsOpen");
@@ -695,6 +807,12 @@ public final class PksaSettingsDialog {
             }
         });
         bg.addView(divider(a));
+        row(a, bg, C_APPEAR, I_BG, "自定义背景图", "从相册选", new Runnable() {
+            public void run() {
+                PksaFilePicker.importBackground(a);
+            }
+        });
+        bg.addView(divider(a));
         row(a, bg, C_APPEAR, I_BG, "纯黑背景", null, new Runnable() {
             public void run() {
                 setBg(a, true);
@@ -708,7 +826,7 @@ public final class PksaSettingsDialog {
                     public void accept(boolean v) {
                         setBool(screen(a), "portrait", v);
                         persist(a);
-                        toast(a, "画面方向已保存（重开游戏生效）");
+                        confirmRestart(a, "画面方向已改为" + (v ? "竖屏" : "横屏") + "。");
                     }
                 });
         screenCard.addView(divider(a));
@@ -725,7 +843,7 @@ public final class PksaSettingsDialog {
                     public void accept(boolean v) {
                         setBool(screen(a), "immersive", v);
                         persist(a);
-                        toast(a, "全屏设置已保存（重开游戏生效）");
+                        confirmRestart(a, "全屏设置已" + (v ? "开启" : "关闭") + "。");
                     }
                 });
         page.addView(screenCard);
@@ -1122,6 +1240,18 @@ public final class PksaSettingsDialog {
                     showCloudLogin(a, true);
                 }
             });
+        }
+        cloud.addView(divider(a));
+        final LinearLayout slotBox = new LinearLayout(a);
+        slotBox.setOrientation(LinearLayout.VERTICAL);
+        row(a, cloud, C_CLOUD, I_CLOUD, "云端存档", "点此刷新", new Runnable() {
+            public void run() {
+                loadSlots(a, slotBox);
+            }
+        });
+        cloud.addView(slotBox);
+        if (cloudLoggedIn(a)) {
+            loadSlots(a, slotBox);
         }
         cloud.addView(divider(a));
         row(a, cloud, C_CLOUD, I_CLOUD, "上传存档到云端", null, new Runnable() {
