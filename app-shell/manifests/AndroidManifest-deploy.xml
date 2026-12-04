@@ -17,7 +17,8 @@
              rotation or split-screen resize must not recreate the Activity (it
              would start a second writer). screenOrientation also keeps the
              first-run UI in the same landscape mode as the game. -->
-        <activity android:configChanges="locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection" android:exported="true" android:label="@string/app_name" android:launchMode="singleTop" android:name="com.saplay.rpgm.DeployActivity" android:screenOrientation="sensorLandscape" android:theme="@style/AppTheme.Game">
+        <activity android:name="com.saplay.rpgm.PksaPickerActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+    <activity android:configChanges="locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection" android:exported="true" android:label="@string/app_name" android:launchMode="singleTop" android:name="com.saplay.rpgm.DeployActivity" android:screenOrientation="sensorLandscape" android:theme="@style/AppTheme.Game">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

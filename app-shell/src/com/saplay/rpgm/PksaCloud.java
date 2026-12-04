@@ -1,0 +1,243 @@
+package com.saplay.rpgm;
+
+import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+
+/**
+ * Cloud save client for the thin Python API (server/pksa_cloud_server.py).
+ *
+ * All calls run on a worker thread; results are posted back to the main thread
+ * for Toasts. The token + username live in SharedPreferences("pksa_cloud").
+ */
+public final class PksaCloud {
+    public static final String PREFS = "pksa_cloud";
+    public static final String KEY_TOKEN = "token";
+    public static final String KEY_USER = "user";
+    public static final String KEY_BASE = "base";
+
+    /* Point this at your server. The pcs LAN host runs the default. */
+    public static final String DEFAULT_BASE = "http://10.13.24.1:18087";
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private PksaCloud() {
+    }
+
+    private static String base(Activity a) {
+        try {
+            String b = a.getSharedPreferences(PREFS, 0).getString(KEY_BASE, null);
+            return b == null || b.isEmpty() ? DEFAULT_BASE : b;
+        } catch (Throwable t) {
+            return DEFAULT_BASE;
+        }
+    }
+
+    private static void toast(final Activity a, final String msg) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(a, msg, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- http ---
+    private static String postJson(String url, JSONObject body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(15000);
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        OutputStream os = c.getOutputStream();
+        try {
+            os.write(body.toString().getBytes("UTF-8"));
+        } finally {
+            os.close();
+        }
+        InputStream is = c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+        }
+        is.close();
+        return new String(bo.toByteArray(), "UTF-8");
+    }
+
+    public static void login(final Activity a, final String user, final String pass,
+                             final boolean register) {
+        final String base = base(a);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("user", user);
+                    body.put("pass", pass);
+                    String resp = postJson(base + (register ? "/register" : "/login"), body);
+                    JSONObject j = new JSONObject(resp);
+                    String token = j.optString("token", "");
+                    if (token.isEmpty()) {
+                        toast(a, "失败：" + j.optString("error", resp));
+                        return;
+                    }
+                    a.getSharedPreferences(PREFS, 0).edit()
+                            .putString(KEY_TOKEN, token)
+                            .putString(KEY_USER, user)
+                            .apply();
+                    toast(a, (register ? "注册成功：" : "登录成功：") + user);
+                } catch (Throwable t) {
+                    toast(a, "网络错误：" + t.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private static File saveDir(Activity a) {
+        return new File(a.getFilesDir(), "game/存档");
+    }
+
+    /** Upload every *.rxdata in files/game/存档 as individual slots. */
+    public static void upload(final Activity a) {
+        final String token = a.getSharedPreferences(PREFS, 0).getString(KEY_TOKEN, null);
+        if (token == null) {
+            toast(a, "请先登录");
+            return;
+        }
+        final String base = base(a);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = saveDir(a);
+                    File[] files = dir.listFiles();
+                    if (files == null || files.length == 0) {
+                        toast(a, "本地没有存档文件");
+                        return;
+                    }
+                    int ok = 0;
+                    for (File f : files) {
+                        if (!f.isFile() || !f.getName().endsWith(".rxdata")) {
+                            continue;
+                        }
+                        byte[] raw = readAll(f);
+                        JSONObject body = new JSONObject();
+                        body.put("token", token);
+                        body.put("slot", f.getName());
+                        body.put("data", Base64.encodeToString(raw, Base64.NO_WRAP));
+                        String resp = postJson(base + "/upload", body);
+                        if (resp.contains("\"ok\": true") || resp.contains("\"ok\":true")) {
+                            ok++;
+                        }
+                    }
+                    toast(a, "上传完成：" + ok + " 个存档");
+                } catch (Throwable t) {
+                    toast(a, "上传失败：" + t.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    /** Download every slot the account has and write it into files/game/存档. */
+    public static void download(final Activity a) {
+        final String token = a.getSharedPreferences(PREFS, 0).getString(KEY_TOKEN, null);
+        if (token == null) {
+            toast(a, "请先登录");
+            return;
+        }
+        final String base = base(a);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String list = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8"));
+                    JSONObject j = new JSONObject(list);
+                    org.json.JSONArray slots = j.optJSONArray("slots");
+                    if (slots == null || slots.length() == 0) {
+                        toast(a, "云端没有存档");
+                        return;
+                    }
+                    File dir = saveDir(a);
+                    if (!dir.isDirectory()) {
+                        dir.mkdirs();
+                    }
+                    int ok = 0;
+                    for (int i = 0; i < slots.length(); i++) {
+                        String slot = slots.getJSONObject(i).optString("slot", "");
+                        if (slot.isEmpty()) {
+                            continue;
+                        }
+                        byte[] blob = getBytes(base + "/download?token="
+                                + URLEncoder.encode(token, "UTF-8")
+                                + "&slot=" + URLEncoder.encode(slot, "UTF-8"));
+                        File out = new File(dir, slot);
+                        FileOutputStream os = new FileOutputStream(out);
+                        try {
+                            os.write(blob);
+                        } finally {
+                            os.close();
+                        }
+                        ok++;
+                    }
+                    toast(a, "下载完成：" + ok + " 个存档");
+                } catch (Throwable t) {
+                    toast(a, "下载失败：" + t.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private static byte[] readAll(File f) throws Exception {
+        FileInputStream is = new FileInputStream(f);
+        try {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+            }
+            return bo.toByteArray();
+        } finally {
+            is.close();
+        }
+    }
+
+    private static String get(String url) throws Exception {
+        return new String(getBytes(url), "UTF-8");
+    }
+
+    private static byte[] getBytes(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(20000);
+        InputStream is = c.getInputStream();
+        try {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+            }
+            return bo.toByteArray();
+        } finally {
+            is.close();
+        }
+    }
+}
