@@ -187,7 +187,13 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     db().close()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    class Server(ThreadingHTTPServer):
+        # Refuse a second bind on the same port instead of silently sharing it
+        # (Windows SO_REUSEADDR would let several instances listen and only one
+        # would get connections, which made the API look "up but dead").
+        allow_reuse_address = False
+
+    srv = Server(("0.0.0.0", PORT), Handler)
     try:
         print("PKSA cloud API listening on 0.0.0.0:%d (db=%s)" % (PORT, DB), flush=True)
     except Exception:
