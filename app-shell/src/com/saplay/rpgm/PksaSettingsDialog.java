@@ -763,7 +763,26 @@ public final class PksaSettingsDialog {
             Intent i = a.getPackageManager().getLaunchIntentForPackage(a.getPackageName());
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-                a.startActivity(i);
+                /* Relaunch through AlarmManager: startActivity() + System.exit()
+                 * leaves the launcher on screen instead of the game. */
+                try {
+                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                            a, 0, i, android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                                    | android.app.PendingIntent.FLAG_IMMUTABLE);
+                    android.app.AlarmManager am = (android.app.AlarmManager)
+                            a.getSystemService(Context.ALARM_SERVICE);
+                    if (am != null) {
+                        /* setAlarmClock is exempt from doze/inexact batching,
+                         * so the relaunch always fires even without the
+                         * SCHEDULE_EXACT_ALARM permission. */
+                        long at = System.currentTimeMillis() + 1200;
+                        am.setAlarmClock(new android.app.AlarmManager.AlarmClockInfo(at, pi), pi);
+                    } else {
+                        a.startActivity(i);
+                    }
+                } catch (Throwable ignored) {
+                    a.startActivity(i);
+                }
             }
             a.finishAffinity();
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
