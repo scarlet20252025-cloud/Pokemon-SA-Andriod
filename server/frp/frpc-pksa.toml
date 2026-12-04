@@ -1,0 +1,14 @@
+# frpc 片段：把 pcs 上的云存档 API 暴露到公网 frps。
+# 把它合并进已有 frpc 配置（pcs 上现有 frpc 在 D:\GameLobby\bin\frpc.exe）。
+# token 用 frps 的 auth.token；remotePort 不能和已有代理冲突（当前已用 10003/10005/10006/10016-10019/10022）。
+
+serverAddr = "39.108.93.52"
+serverPort = 7000
+auth.token = "<FRPS_TOKEN>"
+
+[[proxies]]
+name = "pksa-cloud"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 18087
+remotePort = 10023
