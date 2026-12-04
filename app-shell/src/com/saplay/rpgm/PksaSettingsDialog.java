@@ -228,6 +228,8 @@ public final class PksaSettingsDialog {
         t.setText(title);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         t.setTextColor(TEXT);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = dp(a, 12);
@@ -277,6 +279,8 @@ public final class PksaSettingsDialog {
         t.setText(title);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         t.setTextColor(TEXT);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = dp(a, 12);
@@ -322,6 +326,8 @@ public final class PksaSettingsDialog {
         t.setText(label);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         t.setTextColor(TEXT);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = dp(a, 12);
@@ -397,6 +403,98 @@ public final class PksaSettingsDialog {
         lp.topMargin = dp(a, 8);
         b.setLayoutParams(lp);
         parent.addView(b);
+    }
+
+    /** Flat text button used inside styled dialogs. */
+    private static TextView dialogButton(Activity a, String label, int color,
+                                         final Runnable action) {
+        TextView tv = new TextView(a);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTextColor(color);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(a, 18), dp(a, 10), dp(a, 6), dp(a, 10));
+        tv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    action.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        return tv;
+    }
+
+    /**
+     * Dark rounded dialog that matches the settings sheet instead of the grey
+     * platform AlertDialog. Content is optional; buttons are flat text.
+     */
+    private static Dialog styledDialog(final Activity a, String title, View content,
+                                       String positive, final Runnable onPositive,
+                                       String negative, final Runnable onNegative) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(a, 22), dp(a, 20), dp(a, 14), dp(a, 6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(SURFACE);
+        bg.setCornerRadius(dp(a, 22));
+        bg.setStroke(dp(a, 1), 0x1FFFFFFF);
+        box.setBackground(bg);
+
+        TextView t = new TextView(a);
+        t.setText(title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        t.setTextColor(TEXT);
+        t.setPadding(0, 0, dp(a, 8), dp(a, 10));
+        box.addView(t);
+
+        if (content != null) {
+            box.addView(content);
+        }
+
+        LinearLayout btns = new LinearLayout(a);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END);
+        btns.setPadding(0, dp(a, 8), 0, 0);
+
+        final Dialog dialog = new Dialog(a);
+        if (negative != null) {
+            btns.addView(dialogButton(a, negative, MUTED, new Runnable() {
+                public void run() {
+                    dialog.dismiss();
+                    if (onNegative != null) {
+                        onNegative.run();
+                    }
+                }
+            }));
+        }
+        if (positive != null) {
+            btns.addView(dialogButton(a, positive, 0xFF6FA8FF, new Runnable() {
+                public void run() {
+                    dialog.dismiss();
+                    if (onPositive != null) {
+                        onPositive.run();
+                    }
+                }
+            }));
+        }
+        box.addView(btns);
+
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.setContentView(box);
+        dialog.show();
+        try {
+            android.view.Window w = dialog.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                        Color.TRANSPARENT));
+                int sw = a.getResources().getDisplayMetrics().widthPixels;
+                w.setLayout((int) (sw * 0.66f), LinearLayout.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Throwable ignored) {
+        }
+        return dialog;
     }
 
     // ---------------------------------------------------------- config refs ---
@@ -572,12 +670,9 @@ public final class PksaSettingsDialog {
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(user);
         box.addView(pass);
-        new AlertDialog.Builder(a)
-                .setTitle(register ? "注册账号" : "登录云存档")
-                .setView(box)
-                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
+        styledDialog(a, register ? "注册账号" : "登录云存档", box, "确定",
+                new Runnable() {
+                    public void run() {
                         String u = user.getText().toString().trim();
                         String p = pass.getText().toString();
                         if (u.isEmpty() || p.isEmpty()) {
@@ -586,9 +681,7 @@ public final class PksaSettingsDialog {
                         }
                         PksaCloud.login(a, u, p, register);
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                }, "取消", null);
     }
 
     // -------------------------------------------------------- import/export ---
@@ -689,17 +782,17 @@ public final class PksaSettingsDialog {
 
     /** "This needs a restart — restart now?" */
     private static void confirmRestart(final Activity a, String why) {
-        new AlertDialog.Builder(a)
-                .setTitle("需要重启游戏")
-                .setMessage(why + "\n\n现在重启以立即生效吗？")
-                .setPositiveButton("立即重启", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        restartApp(a);
-                    }
-                })
-                .setNegativeButton("稍后", null)
-                .show();
+        TextView msg = new TextView(a);
+        msg.setText(why + "\n\n现在重启以立即生效吗？");
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        msg.setTextColor(0xFFB9B5C4);
+        msg.setLineSpacing(0, 1.3f);
+        msg.setPadding(0, 0, dp(a, 8), dp(a, 2));
+        styledDialog(a, "需要重启游戏", msg, "立即重启", new Runnable() {
+            public void run() {
+                restartApp(a);
+            }
+        }, "稍后", null);
     }
 
     private static String fmtTime(long epochSec) {
@@ -1026,21 +1119,15 @@ public final class PksaSettingsDialog {
             public void onStopTrackingTouch(SeekBar seekBar) {
             }
         });
-        new AlertDialog.Builder(a)
-                .setTitle("按键大小")
-                .setView(box)
-                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        float v = 0.5f + sb.getProgress() * 0.1f;
-                        setFloatAt(arr, idx, v);
-                        label.setText(String.format("%.1f×", v));
-                        persist(a);
-                        refreshSizes(a);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        styledDialog(a, "按键大小", box, "确定", new Runnable() {
+            public void run() {
+                float v = 0.5f + sb.getProgress() * 0.1f;
+                setFloatAt(arr, idx, v);
+                label.setText(String.format("%.1f×", v));
+                persist(a);
+                refreshSizes(a);
+            }
+        }, "取消", null);
     }
 
     private static void openKeyPicker(final Activity a, final Object cfg, final int slot) {
@@ -1351,8 +1438,10 @@ public final class PksaSettingsDialog {
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setBackgroundColor(RAIL);
         rail.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
+        int screenW = activity.getResources().getDisplayMetrics().widthPixels;
+        int railW = Math.min(dp(activity, RAIL_W), (int) (screenW * 0.32f));
         body.addView(rail, new LinearLayout.LayoutParams(
-                dp(activity, RAIL_W), LinearLayout.LayoutParams.MATCH_PARENT));
+                railW, LinearLayout.LayoutParams.MATCH_PARENT));
 
         final LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);

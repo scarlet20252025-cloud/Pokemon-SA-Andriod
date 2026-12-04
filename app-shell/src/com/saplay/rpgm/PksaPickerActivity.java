@@ -39,17 +39,11 @@ public class PksaPickerActivity extends Activity {
                 }
                 startActivityForResult(saf, 1);
             } else if ("bg".equals(mode)) {
-                saf = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                saf.addCategory(Intent.CATEGORY_OPENABLE);
+                /* Gallery picker, not documentsui: the vivo ROM's DocumentsUI
+                 * swallows taps in its list, while the gallery app works. */
+                saf = new Intent(Intent.ACTION_PICK,
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
                 saf.setType("image/*");
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    try {
-                        saf.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                                android.net.Uri.parse(
-                                        "content://com.android.externalstorage.documents/document/primary%3ADCIM"));
-                    } catch (Throwable ignored) {
-                    }
-                }
                 startActivityForResult(saf, 3);
             } else {
                 saf = new Intent(Intent.ACTION_OPEN_DOCUMENT);
