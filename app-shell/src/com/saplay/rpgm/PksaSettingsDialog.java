@@ -271,7 +271,7 @@ public final class PksaSettingsDialog {
         tlp.leftMargin = dp(a, 12);
         r.addView(t, tlp);
 
-        Switch sw = new Switch(a);
+        final Switch sw = new Switch(a);
         sw.setChecked(checked);
         sw.setShowText(false);
         try {
@@ -288,6 +288,14 @@ public final class PksaSettingsDialog {
             }
         });
         r.addView(sw);
+        /* The whole row toggles too: on this device the top part of the touch
+         * panel is flaky, so tapping only the small switch is a lottery. */
+        r.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sw.setChecked(!sw.isChecked());
+            }
+        });
         parent.addView(r);
     }
 
