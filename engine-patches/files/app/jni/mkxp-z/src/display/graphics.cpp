@@ -1595,6 +1595,16 @@ void Graphics::resizeScreen(int width, int height) {
     glState.scissorBox.set(IntRect(0, 0, p->scRes.x, p->scRes.y));
     
     shState->eThread().requestWindowResize(width, height);
+
+    /* PKSA: on Android the window resize request is ignored (the window is the
+     * full-screen surface), so no SIZE_CHANGED follows and checkResize() never
+     * refreshes the values that Input::mouseX/mouseY use. They stay computed
+     * for the pre-resize resolution, and the mouse drifts from the finger by
+     * exactly scRes_new/scRes_old (e.g. 512/640 = 0.8). Recompute them here. */
+    p->recalculateScreenSize(p->threadData);
+    p->updateScreenResoRatio(p->threadData);
+    SDL_Rect gameScreen = {p->scOffset.x, p->scOffset.y, p->scSize.x, p->scSize.y};
+    p->threadData->ethread->notifyGameScreenChange(gameScreen);
 }
 
 void Graphics::resizeWindow(int width, int height, bool center) {
