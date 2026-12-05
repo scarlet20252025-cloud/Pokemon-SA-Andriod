@@ -59,6 +59,14 @@ if (-not $FromUnsigned) {
     & python "$repo\tools\patch_gamepad_touch.py"
     if ($LASTEXITCODE -ne 0) { throw 'patch_gamepad_touch.py failed' }
 
+    Write-Output '[1a1b] gear overlay: reparent out of the pad layout, drop software layer'
+    & python "$repo\tools\patch_gear_overlay.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_gear_overlay.py failed' }
+
+    Write-Output '[1a1c] gear singleton: drop stale gear on pad reload'
+    & python "$repo\tools\patch_gear_singleton.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_gear_singleton.py failed' }
+
     if ($LegacyWindowStyle) {
         Write-Output '[1a2] SDL setWindowStyle: REVERTED for A/B'
         & python "$repo\tools\patch_sdl_windowstyle.py" --revert
@@ -126,7 +134,7 @@ if (-not $FromUnsigned) {
     }
 
     Write-Output '[1d] settings icons (tools/fetch-icons.py)'
-    if (-not (Test-Path "$repo\work\saplay-decompiledes\drawable\pksa_ic_cloud.xml")) {
+    if (-not (Test-Path "$repo/work/saplay-decompiled/res/drawable/pksa_ic_cloud.xml")) {
         & python "$repo/tools/fetch-icons.py" | ForEach-Object { "  $_" }
     }
 

@@ -728,14 +728,26 @@ public final class PksaSettingsDialog {
     }
 
     // ------------------------------------------------------- stock subpages ---
-    /** Proxy for GamepadSettings$Listener so stock sub-dialogs never NPE. */
-    private static Object stockListener() {
+    /**
+     * Proxy for GamepadSettings$Listener.
+     *
+     * The stock listener saves the prefs and calls Gamepad.reload() on every
+     * change. A no-op proxy would silently drop every edit made through the
+     * stock sub-dialogs: the in-memory config changes, but nothing is
+     * persisted and the live pad keeps its old keys - which is exactly what
+     * "rebind does nothing" looks like from the outside.
+     */
+    private static Object stockListener(final Activity a) {
         try {
             final Class<?> lc = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings$Listener");
             return Proxy.newProxyInstance(lc.getClassLoader(), new Class<?>[]{lc},
                     new InvocationHandler() {
                         @Override
                         public Object invoke(Object proxy, Method method, Object[] args) {
+                            if ("onChanged".equals(method.getName())) {
+                                persist(a);
+                                rebuildPad(a);
+                            }
                             return null;
                         }
                     });
@@ -758,7 +770,7 @@ public final class PksaSettingsDialog {
                     cfg.getClass(), gp.getClass(),
                     Class.forName("com.saplay.rpgm.gamepad.GamepadSettings$Listener"));
             m.setAccessible(true);
-            m.invoke(null, a, cfg, gp, stockListener());
+            m.invoke(null, a, cfg, gp, stockListener(a));
         } catch (Throwable t) {
             toast(a, "打开改键失败：" + t.getMessage());
         }
@@ -776,7 +788,7 @@ public final class PksaSettingsDialog {
                     cfg.getClass(),
                     Class.forName("com.saplay.rpgm.gamepad.GamepadSettings$Listener"));
             m.setAccessible(true);
-            m.invoke(null, a, cfg, stockListener());
+            m.invoke(null, a, cfg, stockListener(a));
         } catch (Throwable t) {
             toast(a, "打开外接手柄设置失败：" + t.getMessage());
         }
@@ -1247,11 +1259,63 @@ public final class PksaSettingsDialog {
             m.invoke(null, a, cfg, slot, new Runnable() {
                 public void run() {
                     persist(a);
+                    rebuildPad(a);
                 }
             });
         } catch (Throwable t) {
             toast(a, "改键失败：" + t.getMessage());
         }
+    }
+
+    /** Bind one physical controller button to a virtual-key slot. */
+    private static void openPhysicalCapture(final Activity a, final Object cfg, final int target) {
+        try {
+            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
+            Method m = gs.getDeclaredMethod("showPhysicalCapture", Activity.class,
+                    cfg.getClass(), int.class, Runnable.class);
+            m.setAccessible(true);
+            m.invoke(null, a, cfg, target, new Runnable() {
+                public void run() {
+                    persist(a);
+                    rebuildPad(a);
+                }
+            });
+        } catch (Throwable t) {
+            toast(a, "手柄按键捕获失败：" + t.getMessage());
+        }
+    }
+
+    private static void clearPhysical(final Activity a, final Object cfg, final int target) {
+        try {
+            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
+            Method m = gs.getDeclaredMethod("clearPhysicalBinding", cfg.getClass(), int.class);
+            m.setAccessible(true);
+            m.invoke(null, cfg, target);
+            persist(a);
+            rebuildPad(a);
+        } catch (Throwable t) {
+            toast(a, "清除失败：" + t.getMessage());
+        }
+    }
+
+    /** "改键" offers both things a user can press: a pad button or a keyboard key. */
+    private static void openKeyChooser(final Activity a, final Object cfg, final int slot) {
+        final String[] items = {"按手柄上的键", "改成键盘键", "清除手柄按键"};
+        new AlertDialog.Builder(a)
+                .setTitle("改键")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            openPhysicalCapture(a, cfg, slot);
+                        } else if (which == 1) {
+                            openKeyPicker(a, cfg, slot);
+                        } else {
+                            clearPhysical(a, cfg, slot);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private static LinearLayout keyRow(final Activity a, final Object cfg, final int idx,
@@ -1291,7 +1355,7 @@ public final class PksaSettingsDialog {
             rebind.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    openKeyPicker(a, cfg, idx - 1);
+                    openKeyChooser(a, cfg, idx - 1);
                 }
             });
             r.addView(rebind);
