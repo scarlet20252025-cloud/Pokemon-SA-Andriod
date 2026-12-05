@@ -67,6 +67,18 @@ if (-not $FromUnsigned) {
     & python "$repo\tools\patch_gear_singleton.py"
     if ($LASTEXITCODE -ne 0) { throw 'patch_gear_singleton.py failed' }
 
+    Write-Output '[1a1d] baked default keys (assets/default-keys.json)'
+    & python "$repo\tools\patch_default_keys.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_default_keys.py failed' }
+
+    Write-Output '[1a1e] visual assets: Pokeball logo, edit-bar palette'
+    & python "$repo\tools\patch_visual_assets.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_visual_assets.py failed' }
+
+    Write-Output '[1a1f] resume: keep screen on + re-push surface size'
+    & python "$repo\tools\patch_resume_keepon.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_resume_keepon.py failed' }
+
     if ($LegacyWindowStyle) {
         Write-Output '[1a2] SDL setWindowStyle: REVERTED for A/B'
         & python "$repo\tools\patch_sdl_windowstyle.py" --revert

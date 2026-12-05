@@ -1,0 +1,4 @@
+{
+  "_comment": "Baked default virtual-key bindings (slot -> Android keycode). Matches the pad the user runs: 加速Q / 图鉴W / 上翻页A / 下翻页S / 注册D / 确认Z / 取消X / 功能C / CTRL / ALT / ENTER / M / N.",
+  "keys": [54, 52, 31, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42]
+}

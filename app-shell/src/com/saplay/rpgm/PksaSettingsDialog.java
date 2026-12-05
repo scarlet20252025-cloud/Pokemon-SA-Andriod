@@ -14,6 +14,7 @@ import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -756,44 +757,6 @@ public final class PksaSettingsDialog {
         }
     }
 
-    /** "逐颗改键" list from the stock implementation (not the stock menu). */
-    private static void openRebindList(final Activity a) {
-        try {
-            Object cfg = config(a);
-            Object gp = gamepad(a);
-            if (cfg == null || gp == null) {
-                toast(a, "按键配置还没就绪");
-                return;
-            }
-            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
-            Method m = gs.getDeclaredMethod("showAllSlots", Activity.class,
-                    cfg.getClass(), gp.getClass(),
-                    Class.forName("com.saplay.rpgm.gamepad.GamepadSettings$Listener"));
-            m.setAccessible(true);
-            m.invoke(null, a, cfg, gp, stockListener(a));
-        } catch (Throwable t) {
-            toast(a, "打开改键失败：" + t.getMessage());
-        }
-    }
-
-    /** Physical-controller binder from the stock implementation. */
-    private static void openPhysicalBinder(final Activity a) {
-        try {
-            Object cfg = config(a);
-            if (cfg == null) {
-                return;
-            }
-            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
-            Method m = gs.getDeclaredMethod("showPhysicalBinder", Activity.class,
-                    cfg.getClass(),
-                    Class.forName("com.saplay.rpgm.gamepad.GamepadSettings$Listener"));
-            m.setAccessible(true);
-            m.invoke(null, a, cfg, stockListener(a));
-        } catch (Throwable t) {
-            toast(a, "打开外接手柄设置失败：" + t.getMessage());
-        }
-    }
-
     // --------------------------------------------------------------- window ---
     /** Relaunch the whole process so orientation / fullscreen / wallpaper apply. */
     private static void restartApp(final Activity a) {
@@ -1250,72 +1213,447 @@ public final class PksaSettingsDialog {
         }, "取消", null);
     }
 
-    private static void openKeyPicker(final Activity a, final Object cfg, final int slot) {
+/* ---------------- key metadata (rows + edit dialogs) ------------------- */
+
+    /** Stock defaults, index = slot (GamepadConfig.DEFAULT_KEYS). */
+    private static final int[] DEF_KEYS = {54, 52, 31, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42};
+    /** Function of each stock default key, index-aligned with DEF_KEYS. */
+    private static final String[] DEF_FUNCS = {"确认", "取消", "功能", "上翻页", "下翻页",
+            "注册", "加速", "图鉴", "CTRL", "ALT", "回车", "M", "N"};
+    private static final String[] SLOT_NAMES = {"A", "B", "C", "X", "Y", "Z", "L", "R",
+            "CTRL", "ALT", "ENTER", "M", "N"};
+    /** Logical keys offered by the keyboard picker. */
+    private static final int[] KEY_CHOICES = {54, 52, 31, 29, 47, 32, 45, 51,
+            19, 20, 21, 22, 66, 113, 57, 41, 42};
+
+    private static String keyLabel(int kc) {
+        if (kc == 19) {
+            return "↑";
+        }
+        if (kc == 20) {
+            return "↓";
+        }
+        if (kc == 21) {
+            return "←";
+        }
+        if (kc == 22) {
+            return "→";
+        }
         try {
-            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
-            Method m = gs.getDeclaredMethod("showKeyPicker", Activity.class,
-                    cfg.getClass(), int.class, Runnable.class);
-            m.setAccessible(true);
-            m.invoke(null, a, cfg, slot, new Runnable() {
-                public void run() {
-                    persist(a);
-                    rebuildPad(a);
+            Class<?> c = Class.forName("com.saplay.rpgm.gamepad.GamepadKeys");
+            Method m = c.getMethod("labelOf", int.class);
+            Object v = m.invoke(null, kc);
+            if (v != null) {
+                return String.valueOf(v);
+            }
+        } catch (Throwable ignored) {
+        }
+        return String.valueOf(kc);
+    }
+
+    private static String funcOfKey(int kc) {
+        for (int i = 0; i < DEF_KEYS.length; i++) {
+            if (DEF_KEYS[i] == kc) {
+                return DEF_FUNCS[i];
+            }
+        }
+        return null;
+    }
+
+    private static String describeKey(int kc) {
+        String f = funcOfKey(kc);
+        String l = keyLabel(kc);
+        if (f == null) {
+            return l;
+        }
+        return f.equals(l) ? f : (f + " · " + l);
+    }
+
+    private static int physKeyFor(Object cfg, int target) {
+        int[] map = (int[]) fieldValue(cfg, "physicalMap");
+        if (map == null) {
+            return -1;
+        }
+        for (int i = 0; i < map.length; i++) {
+            if (map[i] == target) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Android gamepad keycodes -> the names printed on the pad. */
+    private static String controllerName(int kc) {
+        switch (kc) {
+            case 96: return "A";
+            case 97: return "B";
+            case 98: return "C";
+            case 99: return "X";
+            case 100: return "Y";
+            case 101: return "Z";
+            case 102: return "L1";
+            case 103: return "R1";
+            case 104: return "L2";
+            case 105: return "R2";
+            case 106: return "L3";
+            case 107: return "R3";
+            case 108: return "START";
+            case 109: return "SELECT";
+            case 110: return "MODE";
+            default: return null;
+        }
+    }
+
+    private static String physLabel(int kc) {
+        if (kc < 0) {
+            return "未绑定";
+        }
+        if (kc == 19) {
+            return "十字键上";
+        }
+        if (kc == 20) {
+            return "十字键下";
+        }
+        if (kc == 21) {
+            return "十字键左";
+        }
+        if (kc == 22) {
+            return "十字键右";
+        }
+        String n = controllerName(kc);
+        if (n != null) {
+            return "手柄 " + n;
+        }
+        String l = keyLabel(kc);
+        return l.startsWith("手柄") ? l : ("手柄 " + l);
+    }
+
+    private static String slotMeta(Object cfg, int slot) {
+        StringBuilder sb = new StringBuilder(describeKey(
+                getIntAt(fieldValue(cfg, "keys"), slot, 0)));
+        int pk = physKeyFor(cfg, slot);
+        if (pk >= 0) {
+            sb.append(" · ").append(physLabel(pk));
+        }
+        return sb.toString();
+    }
+
+    /** Function the slot performs right now (follows rebinds, not the stock table). */
+    private static String slotFuncLabel(Object cfg, int slot) {
+        int kc = getIntAt(fieldValue(cfg, "keys"), slot, 0);
+        String f = funcOfKey(kc);
+        return f == null ? keyLabel(kc) : f;
+    }
+
+    private static String targetName(int target) {
+        return targetNameFor(null, target);
+    }
+
+    private static String targetNameFor(Object cfg, int target) {
+        if (target == 1000) {
+            return "方向键 上";
+        }
+        if (target == 1001) {
+            return "方向键 下";
+        }
+        if (target == 1002) {
+            return "方向键 左";
+        }
+        if (target == 1003) {
+            return "方向键 右";
+        }
+        if (target >= 0 && target < SLOT_NAMES.length) {
+            String f = cfg == null ? DEF_FUNCS[target] : slotFuncLabel(cfg, target);
+            return SLOT_NAMES[target] + "（" + f + "）";
+        }
+        return "?";
+    }
+
+    private static int getIntAt(Object arr, int i, int def) {
+        try {
+            return java.lang.reflect.Array.getInt(arr, i);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private static void setIntAt(Object arr, int i, int v) {
+        try {
+            java.lang.reflect.Array.setInt(arr, i, v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void bindPhysical(Object cfg, int target, int keycode) {
+        int[] map = (int[]) fieldValue(cfg, "physicalMap");
+        if (map == null || keycode < 0 || keycode >= map.length) {
+            return;
+        }
+        for (int i = 0; i < map.length; i++) {
+            if (map[i] == target) {
+                map[i] = -1;
+            }
+        }
+        map[keycode] = target;
+    }
+
+    private static void clearPhysicalInPlace(Object cfg, int target) {
+        int[] map = (int[]) fieldValue(cfg, "physicalMap");
+        if (map == null) {
+            return;
+        }
+        for (int i = 0; i < map.length; i++) {
+            if (map[i] == target) {
+                map[i] = -1;
+            }
+        }
+    }
+
+    /* ---------------- themed edit dialogs ---------------------------------- */
+
+    private static final class Sheet {
+        Dialog dialog;
+        LinearLayout body;
+    }
+
+    /** Dialog shell that matches the settings sheet (dark rounded panel). */
+    private static Sheet sheet(Activity a, String title) {
+        Sheet s = new Sheet();
+        s.dialog = new Dialog(a);
+        s.dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(round(a, BG, 20));
+        int pad = dp(a, 16);
+        box.setPadding(pad, dp(a, 14), pad, dp(a, 8));
+        TextView t = new TextView(a);
+        t.setText(title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        t.setTextColor(TEXT);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setPadding(dp(a, 4), 0, 0, dp(a, 6));
+        box.addView(t);
+        s.body = new LinearLayout(a);
+        s.body.setOrientation(LinearLayout.VERTICAL);
+        final int cap = (int) (a.getResources().getDisplayMetrics().heightPixels * 0.72f);
+        ScrollView sv = new ScrollView(a) {
+            @Override
+            protected void onMeasure(int w, int h) {
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
+            }
+        };
+        sv.addView(s.body);
+        box.addView(sv);
+        s.dialog.setContentView(box);
+        android.view.Window w = s.dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            int width = Math.min(dp(a, 380),
+                    (int) (a.getResources().getDisplayMetrics().widthPixels * 0.78f));
+            w.setLayout(width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        return s;
+    }
+
+    /** One tappable line inside a {@link Sheet}: title plus optional subtitle. */
+    private static View sheetRow(Activity a, String title, String sub, final Runnable action) {
+        LinearLayout r = new LinearLayout(a);
+        r.setOrientation(LinearLayout.VERTICAL);
+        r.setPadding(dp(a, 10), dp(a, 10), dp(a, 10), dp(a, 10));
+        TextView t = new TextView(a);
+        t.setText(title);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        t.setTextColor(TEXT);
+        r.addView(t);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = new TextView(a);
+            s.setText(sub);
+            s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            s.setTextColor(MUTED);
+            s.setPadding(0, dp(a, 2), 0, 0);
+            r.addView(s);
+        }
+        if (action != null) {
+            r.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    action.run();
                 }
             });
-        } catch (Throwable t) {
-            toast(a, "改键失败：" + t.getMessage());
         }
+        return r;
+    }
+
+    private static void addSheetRow(Sheet s, Activity a, String title, String sub, Runnable action) {
+        if (s.body.getChildCount() > 0) {
+            s.body.addView(divider(a));
+        }
+        s.body.addView(sheetRow(a, title, sub, action));
+    }
+
+    private static void openKeyPicker(final Activity a, final Object cfg, final int slot) {
+        final Sheet s = sheet(a, "选择键盘键 · " + SLOT_NAMES[slot]);
+        for (final int kc : KEY_CHOICES) {
+            addSheetRow(s, a, describeKey(kc), "键盘键 " + keyLabel(kc), new Runnable() {
+                public void run() {
+                    setIntAt(fieldValue(cfg, "keys"), slot, kc);
+                    persist(a);
+                    rebuildPad(a);
+                    s.dialog.dismiss();
+                    refresh(a);
+                }
+            });
+        }
+        s.dialog.show();
     }
 
     /** Bind one physical controller button to a virtual-key slot. */
     private static void openPhysicalCapture(final Activity a, final Object cfg, final int target) {
-        try {
-            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
-            Method m = gs.getDeclaredMethod("showPhysicalCapture", Activity.class,
-                    cfg.getClass(), int.class, Runnable.class);
-            m.setAccessible(true);
-            m.invoke(null, a, cfg, target, new Runnable() {
-                public void run() {
-                    persist(a);
-                    rebuildPad(a);
+        final Sheet s = sheet(a, "绑定 · " + targetNameFor(cfg, target));
+        TextView msg = new TextView(a);
+        msg.setText("请按下手柄上想用来做「" + targetNameFor(cfg, target) + "」的那颗键…");
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        msg.setTextColor(MUTED);
+        msg.setPadding(dp(a, 10), 0, dp(a, 10), dp(a, 10));
+        s.body.addView(msg);
+        addSheetRow(s, a, "清除这一项", "当前：" + physLabel(physKeyFor(cfg, target)), new Runnable() {
+            public void run() {
+                clearPhysicalInPlace(cfg, target);
+                persist(a);
+                rebuildPad(a);
+                s.dialog.dismiss();
+                refresh(a);
+            }
+        });
+        addSheetRow(s, a, "取消", null, new Runnable() {
+            public void run() {
+                s.dialog.dismiss();
+            }
+        });
+        s.dialog.setOnKeyListener(new DialogInterface.OnKeyListener() {
+            public boolean onKey(DialogInterface d, int keyCode, KeyEvent event) {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                    return true;
                 }
-            });
-        } catch (Throwable t) {
-            toast(a, "手柄按键捕获失败：" + t.getMessage());
-        }
+                if (keyCode == KeyEvent.KEYCODE_BACK
+                        || keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                        || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                        || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+                    return false;
+                }
+                bindPhysical(cfg, target, keyCode);
+                persist(a);
+                rebuildPad(a);
+                s.dialog.dismiss();
+                refresh(a);
+                return true;
+            }
+        });
+        s.dialog.show();
     }
 
     private static void clearPhysical(final Activity a, final Object cfg, final int target) {
-        try {
-            Class<?> gs = Class.forName("com.saplay.rpgm.gamepad.GamepadSettings");
-            Method m = gs.getDeclaredMethod("clearPhysicalBinding", cfg.getClass(), int.class);
-            m.setAccessible(true);
-            m.invoke(null, cfg, target);
-            persist(a);
-            rebuildPad(a);
-        } catch (Throwable t) {
-            toast(a, "清除失败：" + t.getMessage());
-        }
+        clearPhysicalInPlace(cfg, target);
+        persist(a);
+        rebuildPad(a);
+        toast(a, "已清除 " + targetName(target) + " 的手柄按键");
+        refresh(a);
     }
 
     /** "改键" offers both things a user can press: a pad button or a keyboard key. */
     private static void openKeyChooser(final Activity a, final Object cfg, final int slot) {
-        final String[] items = {"按手柄上的键", "改成键盘键", "清除手柄按键"};
-        new AlertDialog.Builder(a)
-                .setTitle("改键")
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        if (which == 0) {
-                            openPhysicalCapture(a, cfg, slot);
-                        } else if (which == 1) {
-                            openKeyPicker(a, cfg, slot);
-                        } else {
-                            clearPhysical(a, cfg, slot);
-                        }
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        final Sheet s = sheet(a, "改键 · " + SLOT_NAMES[slot]);
+        final int kc = getIntAt(fieldValue(cfg, "keys"), slot, 0);
+        addSheetRow(s, a, "按手柄上的键", "当前：" + physLabel(physKeyFor(cfg, slot)), new Runnable() {
+            public void run() {
+                s.dialog.dismiss();
+                openPhysicalCapture(a, cfg, slot);
+            }
+        });
+        addSheetRow(s, a, "改成键盘键", "当前：" + describeKey(kc), new Runnable() {
+            public void run() {
+                s.dialog.dismiss();
+                openKeyPicker(a, cfg, slot);
+            }
+        });
+        addSheetRow(s, a, "清除手柄按键", "只解绑手柄，不改键盘键", new Runnable() {
+            public void run() {
+                s.dialog.dismiss();
+                clearPhysical(a, cfg, slot);
+            }
+        });
+        addSheetRow(s, a, "取消", null, new Runnable() {
+            public void run() {
+                s.dialog.dismiss();
+            }
+        });
+        s.dialog.show();
+    }
+
+    /** "逐颗改键": every slot with its current function and key(s). */
+    private static void openRebindList(final Activity a) {
+        final Object cfg = config(a);
+        if (cfg == null) {
+            toast(a, "按键配置还没就绪");
+            return;
+        }
+        final Sheet s = sheet(a, "逐颗改键");
+        for (int slot = 0; slot < SLOT_NAMES.length; slot++) {
+            final int sl = slot;
+            addSheetRow(s, a, SLOT_NAMES[slot], slotMeta(cfg, slot), new Runnable() {
+                public void run() {
+                    s.dialog.dismiss();
+                    openKeyChooser(a, cfg, sl);
+                }
+            });
+        }
+        addSheetRow(s, a, "恢复默认键位", "Z 确认 / A 上翻页 / Q 加速 …", new Runnable() {
+            public void run() {
+                resetKeyBindings(a, cfg);
+                s.dialog.dismiss();
+            }
+        });
+        s.dialog.show();
+    }
+
+    /** "自定义手柄按键": every target with its current controller binding. */
+    private static void openPhysicalBinder(final Activity a) {
+        final Object cfg = config(a);
+        if (cfg == null) {
+            return;
+        }
+        final Sheet s = sheet(a, "自定义手柄按键");
+        for (int i = 0; i < 4; i++) {
+            final int target = 1000 + i;
+            addSheetRow(s, a, targetName(target), "当前：" + physLabel(physKeyFor(cfg, target)), new Runnable() {
+                public void run() {
+                    s.dialog.dismiss();
+                    openPhysicalCapture(a, cfg, target);
+                }
+            });
+        }
+        for (int slot = 0; slot < SLOT_NAMES.length; slot++) {
+            final int target = slot;
+            addSheetRow(s, a, targetNameFor(cfg, target), "当前：" + physLabel(physKeyFor(cfg, slot)), new Runnable() {
+                public void run() {
+                    s.dialog.dismiss();
+                    openPhysicalCapture(a, cfg, target);
+                }
+            });
+        }
+        addSheetRow(s, a, "恢复默认", "方向键回到十字键，其余清空", new Runnable() {
+            public void run() {
+                try {
+                    Method m = cfg.getClass().getMethod("resetPhysicalMap");
+                    m.invoke(cfg);
+                } catch (Throwable ignored) {
+                }
+                persist(a);
+                rebuildPad(a);
+                s.dialog.dismiss();
+                refresh(a);
+            }
+        });
+        s.dialog.show();
     }
 
     private static LinearLayout keyRow(final Activity a, final Object cfg, final int idx,
@@ -1326,12 +1664,20 @@ public final class PksaSettingsDialog {
         r.setPadding(dp(a, 14), 0, dp(a, 8), 0);
         r.setMinimumHeight(dp(a, 48));
 
+        LinearLayout nameBox = new LinearLayout(a);
+        nameBox.setOrientation(LinearLayout.VERTICAL);
         TextView label = new TextView(a);
         label.setText(name);
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         label.setTextColor(TEXT);
-        r.addView(label, new LinearLayout.LayoutParams(dp(a, 58),
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+        nameBox.addView(label);
+        TextView meta = new TextView(a);
+        meta.setText(idx > 0 ? slotMeta(cfg, idx - 1) : "十字键 · 移动");
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        meta.setTextColor(MUTED);
+        nameBox.addView(meta);
+        r.addView(nameBox, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView size = new TextView(a);
         size.setText(String.format("%.1f×", getFloatAt(fieldValue(cfg, "itemScale"), idx, 1f)));
@@ -1360,10 +1706,6 @@ public final class PksaSettingsDialog {
             });
             r.addView(rebind);
         }
-
-        View spacer = new View(a);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
-        r.addView(spacer);
 
         final Object visible = fieldValue(cfg, "buttonVisible");
         Switch sw = new Switch(a);
@@ -1398,6 +1740,7 @@ public final class PksaSettingsDialog {
             persist(a);
             refreshSizes(a);
             rebuildPad(a);
+            refresh(a);
             toast(a, "已恢复默认键位");
         } catch (Throwable t) {
             toast(a, "恢复失败：" + t.getMessage());
