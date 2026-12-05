@@ -479,16 +479,28 @@ void EventThread::process(RGSSThreadData &rtData)
 			case SDL_FINGERDOWN:
 				i = event.tfinger.fingerId;
 				touchState.fingers[i].down = true;
+				/* PKSA: a phone has no mouse. Mirror the primary finger into the
+				 * mouse state so the game's mouse-driven scenes (campfire picnic
+				 * hand cursor) work with touch: drag = press+move, tap = click. */
+				mouseState.buttons[1] = true;
 
 			case SDL_FINGERMOTION:
 				i = event.tfinger.fingerId;
 				touchState.fingers[i].x = event.tfinger.x * winW;
 				touchState.fingers[i].y = event.tfinger.y * winH;
+				mouseState.x = (int) (event.tfinger.x * winW);
+				mouseState.y = (int) (event.tfinger.y * winH);
+				mouseState.inWindow = true;
+				PKSAELOG("FINGER id=%d x=%.3f y=%.3f -> mouse %d,%d btn=%d",
+				         i, event.tfinger.x, event.tfinger.y,
+				         mouseState.x, mouseState.y, (int) mouseState.buttons[1]);
 				break;
 
 			case SDL_FINGERUP:
 				i = event.tfinger.fingerId;
 				memset(&touchState.fingers[i], 0, sizeof(touchState.fingers[0]));
+				mouseState.buttons[1] = false;
+				PKSAELOG("FINGERUP id=%d", i);
 				break;
 
 			default:
