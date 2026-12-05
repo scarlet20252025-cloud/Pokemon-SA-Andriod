@@ -491,9 +491,13 @@ void EventThread::process(RGSSThreadData &rtData)
 				mouseState.x = (int) (event.tfinger.x * winW);
 				mouseState.y = (int) (event.tfinger.y * winH);
 				mouseState.inWindow = true;
-				PKSAELOG("FINGER id=%d x=%.3f y=%.3f -> mouse %d,%d btn=%d",
+				PKSAELOG("FINGER id=%d x=%.3f y=%.3f -> mouse %d,%d btn=%d game=%.1f,%.1f off=%d,%d ratio=%.4f,%.4f",
 				         i, event.tfinger.x, event.tfinger.y,
-				         mouseState.x, mouseState.y, (int) mouseState.buttons[1]);
+				         mouseState.x, mouseState.y, (int) mouseState.buttons[1],
+				         (mouseState.x - rtData.screenOffset.x) * rtData.sizeResoRatio.x,
+				         (mouseState.y - rtData.screenOffset.y) * rtData.sizeResoRatio.y,
+				         rtData.screenOffset.x, rtData.screenOffset.y,
+				         rtData.sizeResoRatio.x, rtData.sizeResoRatio.y);
 				break;
 
 			case SDL_FINGERUP:
