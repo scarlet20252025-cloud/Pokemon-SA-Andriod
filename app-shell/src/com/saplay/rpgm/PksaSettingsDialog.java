@@ -1015,12 +1015,18 @@ public final class PksaSettingsDialog {
             if (gp == null) {
                 return;
             }
-            if (isPadHidden(a)) {
+            boolean hidden = isPadHidden(a);
+            android.util.Log.d("PKSA", "padHide: gp=" + gp + " hidden=" + hidden
+                    + " force=" + force);
+            if (hidden) {
                 gp.getClass().getMethod("hideView").invoke(gp);
+                android.util.Log.d("PKSA", "padHide: hideView() done");
             } else if (force) {
                 gp.getClass().getMethod("showView").invoke(gp);
+                android.util.Log.d("PKSA", "padHide: showView() done");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("PKSA", "padHide failed", t);
         }
     }
 
@@ -1307,6 +1313,25 @@ public final class PksaSettingsDialog {
         return r;
     }
 
+    /** Restore the stock key bindings (GamepadConfig.DEFAULT_KEYS). */
+    private static void resetKeyBindings(final Activity a, final Object cfg) {
+        try {
+            Field df = cfg.getClass().getField("DEFAULT_KEYS");
+            int[] def = (int[]) df.get(null);
+            Field kf = cfg.getClass().getField("keys");
+            int[] cur = (int[]) kf.get(cfg);
+            if (def != null && cur != null) {
+                System.arraycopy(def, 0, cur, 0, Math.min(def.length, cur.length));
+            }
+            persist(a);
+            refreshSizes(a);
+            rebuildPad(a);
+            toast(a, "已恢复默认键位");
+        } catch (Throwable t) {
+            toast(a, "恢复失败：" + t.getMessage());
+        }
+    }
+
     private static LinearLayout pageKeys(final Activity a) {
         LinearLayout page = new LinearLayout(a);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1344,6 +1369,12 @@ public final class PksaSettingsDialog {
         row(a, tools, C_CONTROL, I_SIZE, "调整按键大小", "拖动", new Runnable() {
             public void run() {
                 enterEditMode(a, "setEditResizeMode");
+            }
+        });
+        tools.addView(divider(a));
+        row(a, tools, C_CONTROL, I_EDIT, "恢复默认键位", null, new Runnable() {
+            public void run() {
+                resetKeyBindings(a, cfg);
             }
         });
         tools.addView(divider(a));
