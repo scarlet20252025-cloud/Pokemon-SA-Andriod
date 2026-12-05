@@ -983,6 +983,47 @@ public final class PksaSettingsDialog {
     }
 
     /**
+     * Touch-as-mouse for the game's mouse-driven scenes (campfire picnic).
+     * SDLSurface.pksaTouchMouse is read by the touch handler; this keeps the
+     * flag in sync with the persisted preference.
+     */
+    private static final String KEY_TOUCH_MOUSE = "touch_mouse";
+
+    /** Called from MainActivity.onCreate and by the settings switch. */
+    public static void applyTouchMousePref(final Activity a) {
+        boolean on = true;
+        try {
+            on = a.getSharedPreferences(PREFS_PAD, 0).getBoolean(KEY_TOUCH_MOUSE, true);
+        } catch (Throwable ignored) {
+        }
+        applyTouchMouse(on);
+    }
+
+    private static boolean touchMouseEnabled(Activity a) {
+        try {
+            return a.getSharedPreferences(PREFS_PAD, 0).getBoolean(KEY_TOUCH_MOUSE, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static void setTouchMouse(Activity a, boolean on) {
+        try {
+            a.getSharedPreferences(PREFS_PAD, 0).edit().putBoolean(KEY_TOUCH_MOUSE, on).apply();
+        } catch (Throwable ignored) {
+        }
+        applyTouchMouse(on);
+    }
+
+    private static void applyTouchMouse(boolean on) {
+        try {
+            Class<?> c = Class.forName("org.libsdl.app.SDLSurface");
+            c.getField("pksaTouchMouse").setBoolean(null, on);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
      * Push the global hide state onto the live Gamepad.
      *
      * showView() only runs when the user explicitly turns the switch off
@@ -1074,6 +1115,13 @@ public final class PksaSettingsDialog {
                     public void accept(boolean v) {
                         setBool(cfg, "vibrate", v);
                         persist(a);
+                    }
+                });
+        toggles.addView(divider(a));
+        switchRow(a, toggles, C_CONTROL, I_MOVE, "触摸当鼠标",
+                touchMouseEnabled(a), new BoolConsumer() {
+                    public void accept(boolean v) {
+                        setTouchMouse(a, v);
                     }
                 });
         page.addView(toggles);

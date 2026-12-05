@@ -79,6 +79,10 @@ if (-not $FromUnsigned) {
     & python "$repo\tools\patch_resume_keepon.py"
     if ($LASTEXITCODE -ne 0) { throw 'patch_resume_keepon.py failed' }
 
+    Write-Output '[1a1g] touch -> mouse for mouse-driven scenes'
+    & python "$repo\tools\patch_touch_mouse.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_touch_mouse.py failed' }
+
     if ($LegacyWindowStyle) {
         Write-Output '[1a2] SDL setWindowStyle: REVERTED for A/B'
         & python "$repo\tools\patch_sdl_windowstyle.py" --revert
