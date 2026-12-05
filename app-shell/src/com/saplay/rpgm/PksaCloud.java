@@ -72,6 +72,14 @@ public final class PksaCloud {
         } finally {
             os.close();
         }
+        int code = c.getResponseCode();
+        if (code >= 400) {
+            // getInputStream() on a 4xx throws FileNotFoundException whose
+            // message is just the URL - which then surfaced as "网络错误:
+            // http://.../login" for a plain wrong password. Read the error
+            // body and let callers branch on the status.
+            throw new HttpException(code, errorText(c, "HTTP " + code));
+        }
         InputStream is = c.getInputStream();
         ByteArrayOutputStream bo = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
@@ -81,6 +89,35 @@ public final class PksaCloud {
         }
         is.close();
         return new String(bo.toByteArray(), "UTF-8");
+    }
+
+    /** Server {"error": "..."} text for a failed request, with a fallback. */
+    private static String errorText(HttpURLConnection c, String fallback) {
+        try {
+            InputStream es = c.getErrorStream();
+            if (es != null) {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = es.read(buf)) > 0) {
+                    bo.write(buf, 0, n);
+                }
+                es.close();
+                String body = new String(bo.toByteArray(), "UTF-8");
+                try {
+                    String e = new JSONObject(body).optString("error", "");
+                    if (!e.isEmpty()) {
+                        return e;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (!body.isEmpty()) {
+                    return body;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
     }
 
     public static void login(final Activity a, final String user, final String pass,
@@ -107,7 +144,25 @@ public final class PksaCloud {
                     toast(a, (register ? "注册成功：" : "登录成功：") + user);
                     PksaSettingsDialog.refresh(a);
                 } catch (Throwable t) {
-                    toast(a, "网络错误：" + t.getMessage());
+                    if (t instanceof HttpException) {
+                        int code = ((HttpException) t).code;
+                        if (code == 401) {
+                            toast(a, register ? "注册失败：用户名或密码不合法"
+                                    : "登录失败：用户名或密码错误");
+                            return;
+                        }
+                        if (code == 409) {
+                            toast(a, "注册失败：用户名已存在");
+                            return;
+                        }
+                        toast(a, (register ? "注册失败：" : "登录失败：") + t.getMessage());
+                    } else if (t instanceof java.net.SocketTimeoutException) {
+                        toast(a, "连接超时，请重试");
+                    } else if (t instanceof java.net.ConnectException) {
+                        toast(a, "连不上服务器，请检查网络");
+                    } else {
+                        toast(a, "网络错误：" + t.getMessage());
+                    }
                 }
             }
         }).start();
@@ -152,7 +207,12 @@ public final class PksaCloud {
                     }
                     toast(a, "上传完成：" + ok + " 个存档");
                 } catch (Throwable t) {
-                    toast(a, "上传失败：" + t.getMessage());
+                    if (t instanceof HttpException && ((HttpException) t).code == 401) {
+                        a.getSharedPreferences(PREFS, 0).edit().remove(KEY_TOKEN).apply();
+                        toast(a, "上传失败：登录已失效，请重新登录");
+                    } else {
+                        toast(a, "上传失败：" + t.getMessage());
+                    }
                 }
             }
         }).start();
@@ -201,7 +261,12 @@ public final class PksaCloud {
                     }
                     toast(a, "下载完成：" + ok + " 个存档");
                 } catch (Throwable t) {
-                    toast(a, "下载失败：" + t.getMessage());
+                    if (t instanceof HttpException && ((HttpException) t).code == 401) {
+                        a.getSharedPreferences(PREFS, 0).edit().remove(KEY_TOKEN).apply();
+                        toast(a, "下载失败：登录已失效，请重新登录");
+                    } else {
+                        toast(a, "下载失败：" + t.getMessage());
+                    }
                 }
             }
         }).start();
