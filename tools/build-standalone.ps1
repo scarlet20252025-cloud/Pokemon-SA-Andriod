@@ -190,9 +190,13 @@ if (-not $FromUnsigned) {
     # ART ever changed its classes.dex -> classes2.dex resolution order. javac
     # needs them, d8 does not.
     $classFiles = Get-ChildItem $cls -Recurse -Filter *.class |
-        Where-Object { $_.Name -ne 'GameLibrary.class' -and $_.Name -ne 'MainActivity.class' } |
+        Where-Object { $_.Name -notlike 'GameLibrary*' -and $_.Name -notlike 'MainActivity*' } |
         ForEach-Object { $_.FullName }
-    & "$bt\d8.bat" --release --lib $ajar --output $dex $classFiles 2>&1 | ForEach-Object { "$_" }
+    # Feed d8 an @argfile: passing 90 absolute Windows paths on one command line
+    # makes cmd.exe mangle them and d8 then chokes on a bogus duplicate set.
+    $listFile = "$work\d8-classes.txt"
+    $classFiles | Set-Content -Path $listFile -Encoding ASCII
+    & "$bt\d8.bat" --release --lib $ajar --output $dex "@$listFile" 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
     if ($Mode -eq 'deploy') {

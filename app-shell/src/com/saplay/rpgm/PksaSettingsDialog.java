@@ -603,7 +603,9 @@ public final class PksaSettingsDialog {
                 return;
             }
             Class<?> c = gp.getClass();
-            String[] names = {"applyConfig", "relayout", "rebuild", "refresh"};
+            /* reload() is the only one that actually exists on Gamepad; the
+             * others are leftovers from guessing and never matched. */
+            String[] names = {"reload", "applyConfig", "relayout", "rebuild", "refresh"};
             for (String n : names) {
                 try {
                     c.getMethod(n).invoke(gp);
@@ -978,6 +980,46 @@ public final class PksaSettingsDialog {
         return page;
     }
 
+    /** Global "hide every on-screen key" switch, applied at startup and on toggle. */
+    private static final String PREFS_PAD = "pksa_pad";
+    private static final String KEY_HIDE_ALL = "hide_all";
+
+    private static boolean isPadHidden(android.content.Context c) {
+        try {
+            return c.getSharedPreferences(PREFS_PAD, 0).getBoolean(KEY_HIDE_ALL, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void setPadHidden(android.content.Context c, boolean hidden) {
+        try {
+            c.getSharedPreferences(PREFS_PAD, 0).edit().putBoolean(KEY_HIDE_ALL, hidden).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Push the global hide state onto the live Gamepad (no-op before it exists). */
+    public static void applyGlobalPadHide(Activity a) {
+        if (a == null) {
+            return;
+        }
+        try {
+            Object gp = gamepad(a);
+            if (gp == null) {
+                return;
+            }
+            /* Only hide. Calling showView() on every startup was resetting the
+             * pad's touch handling, which made the gear button stop responding. */
+            if (isPadHidden(a)) {
+                gp.getClass().getMethod("hideView").invoke(gp);
+            } else {
+                gp.getClass().getMethod("showView").invoke(gp);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static LinearLayout pageControl(final Activity a) {
         LinearLayout page = new LinearLayout(a);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -985,6 +1027,14 @@ public final class PksaSettingsDialog {
 
         final Object cfg = config(a);
         LinearLayout pad = card(a);
+        switchRow(a, pad, C_CONTROL, I_GAMEPAD, "隐藏所有按键",
+                isPadHidden(a), new BoolConsumer() {
+                    public void accept(boolean v) {
+                        setPadHidden(a, v);
+                        applyGlobalPadHide(a);
+                    }
+                });
+        pad.addView(divider(a));
         sliderRow(a, pad, C_CONTROL, I_SCALE, "手柄大小", 50, 220, getInt(cfg, "scale", 100),
                 new IntConsumer() {
                     public void accept(int v) {

@@ -85,6 +85,19 @@ public final class PksaImmersive {
         sActivity = new WeakReference<Activity>(activity);
         applyNow(activity, immersive);
 
+        /* The Gamepad is created during gameplay startup, so apply the global
+         * hide once things have settled (d8 already sits near the 64K method
+         * limit, so keep this to a single delayed runnable). */
+        MAIN.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    PksaSettingsDialog.applyGlobalPadHide(activity);
+                } catch (Throwable ignored) {
+                }
+            }
+        }, 2500);
+
         // (1) Run behind the setWindowStyle(false) command SDL posted during
         //     super.onCreate (same looper, FIFO -> this message runs after it).
         // (2) Run after the activity transition / first traversal, which is
