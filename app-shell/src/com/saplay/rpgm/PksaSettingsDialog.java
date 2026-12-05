@@ -999,8 +999,14 @@ public final class PksaSettingsDialog {
         }
     }
 
-    /** Push the global hide state onto the live Gamepad (no-op before it exists). */
-    public static void applyGlobalPadHide(Activity a) {
+    /**
+     * Push the global hide state onto the live Gamepad.
+     *
+     * showView() only runs when the user explicitly turns the switch off
+     * (force = true). Calling it on every startup made the whole pad - gear
+     * included - stop receiving touches.
+     */
+    public static void applyGlobalPadHide(Activity a, boolean force) {
         if (a == null) {
             return;
         }
@@ -1009,15 +1015,17 @@ public final class PksaSettingsDialog {
             if (gp == null) {
                 return;
             }
-            /* Only hide. Calling showView() on every startup was resetting the
-             * pad's touch handling, which made the gear button stop responding. */
             if (isPadHidden(a)) {
                 gp.getClass().getMethod("hideView").invoke(gp);
-            } else {
+            } else if (force) {
                 gp.getClass().getMethod("showView").invoke(gp);
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    public static void applyGlobalPadHide(Activity a) {
+        applyGlobalPadHide(a, false);
     }
 
     private static LinearLayout pageControl(final Activity a) {
@@ -1031,7 +1039,7 @@ public final class PksaSettingsDialog {
                 isPadHidden(a), new BoolConsumer() {
                     public void accept(boolean v) {
                         setPadHidden(a, v);
-                        applyGlobalPadHide(a);
+                        applyGlobalPadHide(a, true);
                     }
                 });
         pad.addView(divider(a));
