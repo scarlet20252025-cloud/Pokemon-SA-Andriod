@@ -32,6 +32,13 @@
 #include <SDL_touch.h>
 #include <SDL_rect.h>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define PKSAELOG(...) __android_log_print(ANDROID_LOG_ERROR, "MKXPELOG", __VA_ARGS__)
+#else
+#define PKSAELOG(...) do {} while (0)
+#endif
+
 #include <al.h>
 #include <alc.h>
 #include <alext.h>
@@ -258,8 +265,29 @@ void EventThread::process(RGSSThreadData &rtData)
 		switch (event.type)
 		{
 			case SDL_WINDOWEVENT:
+				PKSAELOG("WINDOWEVENT type=%d data=%d,%d ctx=%p",
+				         event.window.event, event.window.data1, event.window.data2,
+				         (void*) SDL_GL_GetCurrentContext());
 				switch (event.window.event)
 				{
+					case SDL_WINDOWEVENT_RESTORED:
+					case SDL_WINDOWEVENT_SHOWN:
+					{
+						/* After a surface re-create the engine may not get a
+						 * SIZE_CHANGED (same size); force a resize pass anyway so
+						 * the viewport/offsets are recomputed against the live
+						 * drawable. */
+						int w = 0, h = 0, dw = 0, dh = 0;
+						SDL_GetWindowSize(win, &w, &h);
+						SDL_GL_GetDrawableSize(win, &dw, &dh);
+						PKSAELOG("RESTORED win=%dx%d drw=%dx%d", w, h, dw, dh);
+						winW = w;
+						winH = h;
+						windowSizeMsg.post(Vec2i(w, h));
+						drawableSizeMsg.post(Vec2i(dw, dh));
+						break;
+					}
+
 					case SDL_WINDOWEVENT_SIZE_CHANGED:
 						winW = event.window.data1;
 						winH = event.window.data2;
@@ -621,6 +649,7 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 	{
 		case SDL_APP_WILLENTERBACKGROUND:
 			Debug() << "SDL_APP_WILLENTERBACKGROUND";
+			PKSAELOG("APP_WILLENTERBACKGROUND ctx=%p", (void*) SDL_GL_GetCurrentContext());
 
 			if (HAVE_ALC_DEVICE_PAUSE)
 				alc.DevicePause(rtData.alcDev);
@@ -635,10 +664,22 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 
 		case SDL_APP_WILLENTERFOREGROUND:
 			Debug() << "SDL_APP_WILLENTERFOREGROUND";
+			PKSAELOG("APP_WILLENTERFOREGROUND ctx=%p", (void*) SDL_GL_GetCurrentContext());
 			return 0;
 
 		case SDL_APP_DIDENTERFOREGROUND:
 			Debug() << "SDL_APP_DIDENTERFOREGROUND";
+			{
+				int w = 0, h = 0, dw = 0, dh = 0;
+				SDL_GetWindowSize(rtData.window, &w, &h);
+				SDL_GL_GetDrawableSize(rtData.window, &dw, &dh);
+				PKSAELOG("APP_DIDENTERFOREGROUND win=%dx%d drw=%dx%d ctx=%p",
+				         w, h, dw, dh, (void*) SDL_GL_GetCurrentContext());
+				/* resume may come back with the same size: re-post so the
+				 * render thread recomputes viewport and screen offsets */
+				rtData.windowSizeMsg.post(Vec2i(w, h));
+				rtData.drawableSizeMsg.post(Vec2i(dw, dh));
+			}
 
 			if (HAVE_ALC_DEVICE_PAUSE)
 				alc.DeviceResume(rtData.alcDev);

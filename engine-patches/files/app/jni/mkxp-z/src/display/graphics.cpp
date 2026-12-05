@@ -1027,6 +1027,12 @@ struct GraphicsPrivate {
 
         /* some GL drivers change the viewport on window resize */
         glState.viewport.refresh();
+        {
+            GLint vp[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            MKXPDBG("resize vp=%d,%d %dx%d ctx=%p", vp[0], vp[1], vp[2], vp[3],
+                    (void*) SDL_GL_GetCurrentContext());
+        }
         recalculateScreenSize(threadData);
         updateScreenResoRatio(threadData);
         MKXPDBG("checkResize liveWin=%dx%d liveDrw=%dx%d win=%dx%d scSize=%dx%d scOffset=%dx%d bsf=%d posted=%d",
