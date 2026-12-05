@@ -21,13 +21,6 @@
 
 #include "graphics.h"
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define MKXPDBG(...) __android_log_print(ANDROID_LOG_ERROR, "MKXPDBG", __VA_ARGS__)
-#else
-#define MKXPDBG(...) do {} while (0)
-#endif
-
 #ifdef MKXPZ_PORTABLE
 #include "portable/touchoverlay.h"
 #endif
@@ -1027,12 +1020,8 @@ struct GraphicsPrivate {
 
         /* some GL drivers change the viewport on window resize */
         glState.viewport.refresh();
-        MKXPDBG("resize ctx=%p", (void*) SDL_GL_GetCurrentContext());
         recalculateScreenSize(threadData);
         updateScreenResoRatio(threadData);
-        MKXPDBG("checkResize liveWin=%dx%d liveDrw=%dx%d win=%dx%d scSize=%dx%d scOffset=%dx%d bsf=%d posted=%d",
-                liveWin.x, liveWin.y, liveDrw.x, liveDrw.y, winSize.x, winSize.y,
-                scSize.x, scSize.y, scOffset.x, scOffset.y, backingScaleFactor, (int)posted);
 
         SDL_Rect screen = {scOffset.x, scOffset.y, scSize.x, scSize.y};
         threadData->ethread->notifyGameScreenChange(screen);
@@ -1355,7 +1344,6 @@ void Graphics::update(bool checkForShutdown) {
     if (pksaFpsLast == 0)
         pksaFpsLast = now;
     else if (now - pksaFpsLast >= 1000) {
-        MKXPDBG("fps=%d", pksaFpsFrames * 1000 / (int) (now - pksaFpsLast));
         pksaFpsFrames = 0;
         pksaFpsLast = now;
     }

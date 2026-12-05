@@ -32,13 +32,6 @@
 #include <SDL_touch.h>
 #include <SDL_rect.h>
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define PKSAELOG(...) __android_log_print(ANDROID_LOG_ERROR, "MKXPELOG", __VA_ARGS__)
-#else
-#define PKSAELOG(...) do {} while (0)
-#endif
-
 #include <al.h>
 #include <alc.h>
 #include <alext.h>
@@ -265,9 +258,6 @@ void EventThread::process(RGSSThreadData &rtData)
 		switch (event.type)
 		{
 			case SDL_WINDOWEVENT:
-				PKSAELOG("WINDOWEVENT type=%d data=%d,%d ctx=%p",
-				         event.window.event, event.window.data1, event.window.data2,
-				         (void*) SDL_GL_GetCurrentContext());
 				switch (event.window.event)
 				{
 					case SDL_WINDOWEVENT_RESTORED:
@@ -280,7 +270,6 @@ void EventThread::process(RGSSThreadData &rtData)
 						int w = 0, h = 0, dw = 0, dh = 0;
 						SDL_GetWindowSize(win, &w, &h);
 						SDL_GL_GetDrawableSize(win, &dw, &dh);
-						PKSAELOG("RESTORED win=%dx%d drw=%dx%d", w, h, dw, dh);
 						winW = w;
 						winH = h;
 						windowSizeMsg.post(Vec2i(w, h));
@@ -491,20 +480,12 @@ void EventThread::process(RGSSThreadData &rtData)
 				mouseState.x = (int) (event.tfinger.x * winW);
 				mouseState.y = (int) (event.tfinger.y * winH);
 				mouseState.inWindow = true;
-				PKSAELOG("FINGER id=%d x=%.3f y=%.3f -> mouse %d,%d btn=%d game=%.1f,%.1f off=%d,%d ratio=%.4f,%.4f",
-				         i, event.tfinger.x, event.tfinger.y,
-				         mouseState.x, mouseState.y, (int) mouseState.buttons[1],
-				         (mouseState.x - rtData.screenOffset.x) * rtData.sizeResoRatio.x,
-				         (mouseState.y - rtData.screenOffset.y) * rtData.sizeResoRatio.y,
-				         rtData.screenOffset.x, rtData.screenOffset.y,
-				         rtData.sizeResoRatio.x, rtData.sizeResoRatio.y);
 				break;
 
 			case SDL_FINGERUP:
 				i = event.tfinger.fingerId;
 				memset(&touchState.fingers[i], 0, sizeof(touchState.fingers[0]));
 				mouseState.buttons[1] = false;
-				PKSAELOG("FINGERUP id=%d", i);
 				break;
 
 			default:
@@ -665,7 +646,6 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 	{
 		case SDL_APP_WILLENTERBACKGROUND:
 			Debug() << "SDL_APP_WILLENTERBACKGROUND";
-			PKSAELOG("APP_WILLENTERBACKGROUND ctx=%p", (void*) SDL_GL_GetCurrentContext());
 
 			if (HAVE_ALC_DEVICE_PAUSE)
 				alc.DevicePause(rtData.alcDev);
@@ -680,7 +660,6 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 
 		case SDL_APP_WILLENTERFOREGROUND:
 			Debug() << "SDL_APP_WILLENTERFOREGROUND";
-			PKSAELOG("APP_WILLENTERFOREGROUND ctx=%p", (void*) SDL_GL_GetCurrentContext());
 			return 0;
 
 		case SDL_APP_DIDENTERFOREGROUND:
@@ -689,8 +668,6 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 				int w = 0, h = 0, dw = 0, dh = 0;
 				SDL_GetWindowSize(rtData.window, &w, &h);
 				SDL_GL_GetDrawableSize(rtData.window, &dw, &dh);
-				PKSAELOG("APP_DIDENTERFOREGROUND win=%dx%d drw=%dx%d ctx=%p",
-				         w, h, dw, dh, (void*) SDL_GL_GetCurrentContext());
 				/* resume may come back with the same size: re-post so the
 				 * render thread recomputes viewport and screen offsets */
 				rtData.windowSizeMsg.post(Vec2i(w, h));
