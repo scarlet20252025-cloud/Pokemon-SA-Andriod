@@ -58,7 +58,9 @@ public class DeployActivity extends Activity {
     private static final String ZIP_NAME = "game.zip";
     private static final String MARKER = ".pksa_deploy_version";
     /** Docs/11 rollback switch: false = always full-extract (old behavior). */
-    private static final boolean ZIP_MOUNT = true;
+    /** Port branch: extract the zip (raw File I/O in the game scripts, e.g.
+     *  PBS/boss_stats.txt, cannot see zip-mounted files). */
+    private static final boolean ZIP_MOUNT = false;
     /**
      * Docs/12 no-copy mount: keep assets/game.zip inside the APK and pass its
      * fd + startOffset + length to the engine (see zipassetio.h). The engine
