@@ -668,7 +668,9 @@ public class DeployActivity extends Activity {
                     }
                     if (name.startsWith("截图/") || name.startsWith("存档/")
                             || name.startsWith("Save/") || name.startsWith("Fonts/")
-                            || name.startsWith("PBS/") || name.startsWith("Data/")) {
+                            || name.startsWith("PBS/") || name.startsWith("Data/")
+                            || name.startsWith("Graphics/Windowskins/")
+                            || name.startsWith("Graphics/Pictures/")) {
                         /* PBS/ is read with plain File.readlines() by plugins
                          * (Idite boss stats etc.); PhysFS does not intercept
                          * those, so keep a real copy on disk (3.4 MB). */
@@ -723,10 +725,14 @@ public class DeployActivity extends Activity {
         if (parent == null) {
             return;
         }
-        for (String sub : new String[]{"PBS", "Data", "Fonts"}) {
+        for (String sub : new String[]{"PBS", "Data", "Fonts", "Graphics/Windowskins", "Graphics/Pictures"}) {
             File src = new File(target, sub);
             File dst = new File(parent, sub);
             if (!src.isDirectory()) {
+                continue;
+            }
+            File dstParent = dst.getParentFile();
+            if (dstParent != null && !dstParent.isDirectory() && !dstParent.mkdirs()) {
                 continue;
             }
             try {
