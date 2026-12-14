@@ -14,6 +14,10 @@ import zipfile
 SRC = r"E:/Games/RPG/心灵与身体/extracted/心灵与身体机翻"
 OUT = r"E:/Games/Pokemon-SA-Andriod/work/mindbody-game.zip"
 HOOKS = r"E:/Games/Pokemon-SA-Andriod/game-hooks/mindbody"
+# Graphics fallbacks copied from the SA build: the Mind & Body repack is
+# missing some RTP-era tilesets (Inside.png, Fountain2.png, ...), which
+# leaves map tiles blank while autotiles still draw.
+FALLBACK = r"E:/Games/Pokemon-SA-Andriod/work/fallback-graphics"
 
 HOOK_FILES = [
     "mb_pbs_bootstrap.rb",
@@ -71,6 +75,7 @@ def patch_mkxp_json(raw):
 def main():
     total = 0
     count = 0
+    added = set()
     with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for name in HOOK_FILES:
             p = os.path.join(HOOKS, name)
@@ -102,10 +107,30 @@ def main():
                 zi = GBKZipInfo(rel)
                 zi.compress_type = zipfile.ZIP_DEFLATED
                 z.writestr(zi, data)
+                added.add(rel.lower())
                 total += len(data)
                 count += 1
                 if count % 5000 == 0:
                     print("  %d files, %.0f MB" % (count, total / 1e6), flush=True)
+        # 3) missing Graphics fallbacks (RTP-era tilesets/autotiles/charsets)
+        if os.path.isdir(FALLBACK):
+            fcount = 0
+            for root, dirs, files in os.walk(FALLBACK):
+                for f in files:
+                    full = os.path.join(root, f)
+                    rel = os.path.relpath(full, FALLBACK).replace("\\", "/")
+                    if rel.lower() in added:
+                        continue
+                    data = io.open(full, "rb").read()
+                    zi = GBKZipInfo(rel)
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    z.writestr(zi, data)
+                    added.add(rel.lower())
+                    total += len(data)
+                    count += 1
+                    fcount += 1
+            print("  + %d fallback graphics" % fcount, flush=True)
+
     print("done: %d files, %.1f MB raw -> %s (%.1f MB)" % (
         count, total / 1e6, OUT, os.path.getsize(OUT) / 1e6))
 
