@@ -45,12 +45,12 @@ def load_keys():
 
 
 def array_block(text):
-    i = text.find(":array_0")
-    if i < 0:
+    # match only the label line; "fill-array-data v1, :array_0" also contains
+    # the text and must not be mistaken for the label.
+    m = re.search(r"(?m)^[ \t]*:array_0[ \t]*$", text)
+    if not m:
         raise SystemExit(":array_0 not found")
-    # step back to the start of the line, whatever the file's EOLs are
-    line_start = text.rfind("\n", 0, i) + 1
-    i = line_start
+    i = text.rfind("\n", 0, m.start()) + 1
     j = text.find(".end array-data", i)
     if j < 0:
         raise SystemExit(":array_0 end not found")

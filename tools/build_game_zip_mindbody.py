@@ -13,9 +13,10 @@ import zipfile
 
 SRC = r"E:/Games/RPG/心灵与身体/extracted/心灵与身体机翻"
 OUT = r"E:/Games/Pokemon-SA-Andriod/work/mindbody-game.zip"
-HOOKS = r"C:/Users/63526/AppData/Local/Temp/pksa-hooks"
+HOOKS = r"E:/Games/Pokemon-SA-Andriod/game-hooks/mindbody"
 
 HOOK_FILES = [
+    "mb_pbs_bootstrap.rb",
     "pksa_extguard.rb",
     "pksa_skipintro.rb",
     "android_zlib.rb",
@@ -58,7 +59,13 @@ def patch_mkxp_json(raw):
         idx = text.index("{") + 1
         block = '\n    "preloadScript": ' + repr(HOOK_FILES).replace("'", '"') + ",\n"
         text = text[:idx] + block + text[idx:]
-    return text.encode("utf-8")
+    # mkxp's readConfFile() runs the file through uchardet + iconv. A mostly
+    # ASCII file with one or two high bytes makes uchardet guess a legacy
+    # charset (e.g. ISO-8859-1); bionic's iconv_open() can return -1 for those
+    # and the unchecked handle crashes the engine (SIGSEGV in libiconv).
+    # Keep mkxp.json pure ASCII: JSON-escape every non-ASCII character.
+    text = "".join(c if ord(c) < 128 else "\\u%04x" % ord(c) for c in text)
+    return text.encode("ascii")
 
 
 def main():
