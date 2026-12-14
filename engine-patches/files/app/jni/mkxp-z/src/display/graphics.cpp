@@ -1589,10 +1589,17 @@ void Graphics::resizeScreen(int width, int height) {
      * refreshes the values that Input::mouseX/mouseY use. They stay computed
      * for the pre-resize resolution, and the mouse drifts from the finger by
      * exactly scRes_new/scRes_old (e.g. 512/640 = 0.8). Recompute them here. */
-    p->recalculateScreenSize(p->threadData);
-    p->updateScreenResoRatio(p->threadData);
-    SDL_Rect gameScreen = {p->scOffset.x, p->scOffset.y, p->scSize.x, p->scSize.y};
-    p->threadData->ethread->notifyGameScreenChange(gameScreen);
+    /* PKSA: only recompute when the window size is known. Games call
+     * Graphics.resize_screen() while the scripts load, before the first
+     * window-size event; recomputing there latches a bogus scSize/scOffset
+     * (game screen offset/zoomed, map tiles partly off-screen). checkResize()
+     * recomputes as soon as the real window size arrives. */
+    if (p->winSize.x > 0 && p->winSize.y > 0) {
+        p->recalculateScreenSize(p->threadData);
+        p->updateScreenResoRatio(p->threadData);
+        SDL_Rect gameScreen = {p->scOffset.x, p->scOffset.y, p->scSize.x, p->scSize.y};
+        p->threadData->ethread->notifyGameScreenChange(gameScreen);
+    }
 }
 
 void Graphics::resizeWindow(int width, int height, bool center) {
