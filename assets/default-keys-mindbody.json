@@ -1,4 +1,18 @@
 {
-  "_comment": "Mind & Body default pad bindings. Input module: USE=C(Z key), BACK=B(X key), ACTION=A(LeftShift), JUMPUP=X(A key), JUMPDOWN=Y(S key), SPECIAL=Z(D key), AUX1=L(Q key), AUX2=R(W key).",
-  "keys": [54, 52, 59, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42]
+  "_comment": "Mind & Body default pad bindings. RGSS1 key map: Z=Input::A, C=Input::C, X=Input::B, A=Input::X, S=Input::Y, D=Input::Z, Q=Input::L, W=Input::R. Game: USE=C(C key), BACK=B(X), ACTION=A(Z), JUMPUP=X(A), JUMPDOWN=Y(S), SPECIAL=Z(D), AUX1=L(Q), AUX2=R(W).",
+  "keys": [
+    31,
+    52,
+    54,
+    29,
+    47,
+    32,
+    45,
+    51,
+    113,
+    57,
+    66,
+    41,
+    42
+  ]
 }

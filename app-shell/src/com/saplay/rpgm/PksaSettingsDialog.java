@@ -1004,7 +1004,7 @@ public final class PksaSettingsDialog {
         try {
             if (a.getPackageName() != null && a.getPackageName().endsWith("mindbody")) {
                 android.content.SharedPreferences sp = a.getSharedPreferences(PREFS_PAD, 0);
-                if (!sp.getBoolean("mab_keys_v3", false)) {
+                if (!sp.getBoolean("mab_keys_v4", false)) {
                     Object cfg = config(a);
                     if (cfg != null) {
                         int[] def = (int[]) cfg.getClass().getField("DEFAULT_KEYS").get(null);
@@ -1015,7 +1015,7 @@ public final class PksaSettingsDialog {
                             rebuildPad(a);
                         }
                     }
-                    sp.edit().putBoolean("mab_keys_v3", true).apply();
+                    sp.edit().putBoolean("mab_keys_v4", true).apply();
                 }
             }
         } catch (Throwable ignored) {
