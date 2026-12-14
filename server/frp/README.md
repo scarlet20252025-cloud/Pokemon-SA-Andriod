@@ -61,3 +61,31 @@ curl -X POST http://39.108.93.52:10023/login \
 - 公网是明文 HTTP，存档内容可被链路中间人看到；建议后续在 frps 侧加 TLS 或套 Caddy；
 - `remotePort=10023` 若以后被 frps 的 `allowPorts` 限制，需要改 frps.toml；
 - dashboard `7500` 不要暴露弱口令。
+## 2026-12-14：502 事故与守护（frpc 进程消失）
+
+**现象**：手机端云存档 502 / `Empty reply from server`，`/health` 不通。
+
+**根因**：pcs 上**跑的是另外两个 frpc 实例**（`D:\GameLobby\conf\frpc.toml`、`D:/frp-game/frpc.toml`），
+而负责 `pksa-cloud → 10023` 的那个独立实例（`C:\PKSA-cloud\frpc-pksa.toml`）已经不存在了——
+它的日志停在 12-09 13:52，之后没有重启。本地 API（127.0.0.1:18087）一直是好的。
+所以不是隧道“掉线”，是**隧道进程没了**，也没人拉起它。
+
+**修复与守护**（都在 pcs 上）：
+
+| 组件 | 作用 |
+|---|---|
+| `C:\PKSA-cloud\frpc-pksa-quic.toml` | 隧道配置，改用 **quic / 7001**（与另外两个稳定代理同一套传输；websocket/7000 每 60s 被服务端断一次） |
+| `C:\PKSA-cloud\run-frpc.bat` | 启动 frpc，日志追加到 `frpc-out.log` |
+| `C:\PKSA-cloud\run-api.bat` | 启动 Python API（`server.py`），日志追加到 `out.log` |
+| 计划任务 `PKSA-frpc` | 开机自启 frpc |
+| 计划任务 `PKSA-api` | 开机自启 API |
+| 计划任务 `PKSA-watchdog` | 每 5 分钟检查：本地 `/health` 失败 → 重启 API；公网 `/health` 失败 → 杀掉 pksa frpc 并重启 |
+
+`C:\PKSA-cloud\watchdog.ps1` 每次运行往 `watchdog.log` 写一行
+（`ok api=True public=True` 或 `frpc-restart api=... public=...`）。
+
+**关于 60 秒重连**：换 quic 后仍然每 60s 重连一次（服务端断控制连接），但实测
+100/100 次 `/health` 请求全部成功——重连窗口约 40ms，不影响使用，属服务端行为，暂时不追。
+
+**结论**：这次不是架构问题，是**缺守护**。自建 API + frp 的方案保留；
+WebDAV/第三方网盘没有必要（存档只有几百 KB，但要重写客户端且把存档交给第三方）。
