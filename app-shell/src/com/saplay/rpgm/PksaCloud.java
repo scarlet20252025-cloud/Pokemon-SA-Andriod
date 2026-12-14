@@ -183,10 +183,36 @@ public final class PksaCloud {
 
     private static File saveDir(Activity a) {
         if ("mindbody".equals(game(a))) {
-            // This port keeps File A/Auto N/Game.rxdata in the game root.
-            return new File(a.getFilesDir(), "game");
+            // Auto Multi Save writes "File A/Auto 1/Game.rxdata" next to the
+            // data directory (SaveData::SAVE_DIR). mkxp's System.data_directory
+            // is "Data", so they land in game/Data; older runs used game/.
+            File data = new File(a.getFilesDir(), "game/Data");
+            return data.isDirectory() ? data : new File(a.getFilesDir(), "game");
         }
         return new File(a.getFilesDir(), "game/存档");
+    }
+
+    /** True for Auto Multi Save slot names, never for Data/*.rxdata game files. */
+    private static boolean isSaveSlot(String name) {
+        return name.matches("^(Game|File [A-H]|Auto [1-3]|Backup\\d+)\\.rxdata$");
+    }
+
+    /** Mind & Body saves may sit in game/Data (current) or game/ (older runs). */
+    private static java.util.List<File> saveFiles(Activity a) {
+        java.util.List<File> out = new java.util.ArrayList<File>();
+        File[] dirs = {saveDir(a), new File(a.getFilesDir(), "game")};
+        for (File dir : dirs) {
+            File[] files = dir == null ? null : dir.listFiles();
+            if (files == null) {
+                continue;
+            }
+            for (File f : files) {
+                if (f.isFile() && isSaveSlot(f.getName())) {
+                    out.add(f);
+                }
+            }
+        }
+        return out;
     }
 
     /** Upload every *.rxdata in files/game/存档 as individual slots. */
@@ -201,17 +227,13 @@ public final class PksaCloud {
             @Override
             public void run() {
                 try {
-                    File dir = saveDir(a);
-                    File[] files = dir.listFiles();
-                    if (files == null || files.length == 0) {
+                    java.util.List<File> files = saveFiles(a);
+                    if (files.isEmpty()) {
                         toast(a, "本地没有存档文件");
                         return;
                     }
                     int ok = 0;
                     for (File f : files) {
-                        if (!f.isFile() || !f.getName().endsWith(".rxdata")) {
-                            continue;
-                        }
                         byte[] raw = readAll(f);
                         JSONObject body = new JSONObject();
                         body.put("token", token);
