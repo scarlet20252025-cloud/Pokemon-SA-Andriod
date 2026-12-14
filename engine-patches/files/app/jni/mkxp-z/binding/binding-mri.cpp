@@ -1158,19 +1158,29 @@ static void runRMXPScripts(BacktraceData &btData) {
     }
     
     /* SA drop-in zip mount (docs/11): install the read-only filesystem
-     * fallback before preload scripts and game scripts run. */
-    if (conf.zipMount) {
+     * fallback before preload scripts and game scripts run.
+     *
+     * Installed unconditionally on purpose: config.cpp reads mkxp.json
+     * through mkxp_fs (the mounted game root), so under fd mount the shell's
+     * injected "zipMount": true in files/game/mkxp.json is invisible and
+     * conf.zipMount stays false - the shim would then never activate and
+     * Essentials' FileTest.exist? probes would see an empty filesystem.
+     * The shim only falls back when the real FS misses, so an extracted game
+     * folder behaves exactly as before. */
+    {
         int shimState = 0;
         rb_eval_string_protect(pksaZipMountShim, &shimState);
         if (shimState) {
             VALUE err = rb_gv_get("$!");
             if (err != Qnil) {
                 VALUE msg = rb_funcall(err, rb_intern("to_s"), 0);
-                Debug() << "zipMount shim failed:" <<
+                Debug() << "pksa fs shim failed:" <<
                     std::string(RSTRING_PTR(msg), RSTRING_LEN(msg));
             } else {
-                Debug() << "zipMount shim failed";
+                Debug() << "pksa fs shim failed";
             }
+        } else {
+            Debug() << "pksa fs shim installed (zipMount=" << conf.zipMount << ")";
         }
     }
 
