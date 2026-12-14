@@ -61,12 +61,40 @@ def db():
     conn.execute(
         """CREATE TABLE IF NOT EXISTS saves(
              user_id INTEGER NOT NULL,
+             game TEXT NOT NULL DEFAULT 'pksa',
              slot TEXT NOT NULL,
              data BLOB NOT NULL,
              updated INTEGER NOT NULL,
-             PRIMARY KEY(user_id, slot))"""
+             PRIMARY KEY(user_id, game, slot))"""
     )
+    # One-time migration for databases created before slots were per-game:
+    # rebuild the table because SQLite cannot change a primary key in place.
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(saves)")]
+    if "game" not in cols:
+        conn.execute("ALTER TABLE saves RENAME TO saves_old")
+        conn.execute(
+            """CREATE TABLE saves(
+                 user_id INTEGER NOT NULL,
+                 game TEXT NOT NULL DEFAULT 'pksa',
+                 slot TEXT NOT NULL,
+                 data BLOB NOT NULL,
+                 updated INTEGER NOT NULL,
+                 PRIMARY KEY(user_id, game, slot))"""
+        )
+        conn.execute(
+            """INSERT INTO saves(user_id, game, slot, data, updated)
+               SELECT user_id, 'pksa', slot, data, updated FROM saves_old""")
+        conn.execute("DROP TABLE saves_old")
+        conn.commit()
     return conn
+
+
+def game_of(value):
+    """Slot namespace: one account can keep separate saves per game."""
+    g = str(value or "pksa").strip().lower()
+    if not g or len(g) > 32 or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in g):
+        g = "pksa"
+    return g
 
 
 def pw_hash(password: str, salt_hex: str) -> str:
@@ -162,6 +190,7 @@ class Handler(BaseHTTPRequestHandler):
             who = self._auth(body.get("token"))
             if not who:
                 return self._json(401, {"error": "bad token"})
+            game = game_of(body.get("game"))
             slot = str(body.get("slot", "")).strip()
             raw = body.get("data")
             if not slot or not isinstance(raw, str):
@@ -175,10 +204,10 @@ class Handler(BaseHTTPRequestHandler):
             conn = db()
             try:
                 conn.execute(
-                    "INSERT INTO saves(user_id,slot,data,updated) VALUES(?,?,?,?) "
-                    "ON CONFLICT(user_id,slot) DO UPDATE SET data=excluded.data, "
+                    "INSERT INTO saves(user_id,game,slot,data,updated) VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(user_id,game,slot) DO UPDATE SET data=excluded.data, "
                     "updated=excluded.updated",
-                    (who[0], slot, blob, int(time.time())))
+                    (who[0], game, slot, blob, int(time.time())))
                 conn.commit()
             finally:
                 conn.close()
@@ -197,16 +226,19 @@ class Handler(BaseHTTPRequestHandler):
         conn = db()
         try:
             if u.path == "/list":
+                game = game_of((q.get("game") or [None])[0])
                 rows = conn.execute(
-                    "SELECT slot,length(data),updated FROM saves WHERE user_id=? "
-                    "ORDER BY updated DESC", (who[0],)).fetchall()
+                    "SELECT slot,length(data),updated FROM saves "
+                    "WHERE user_id=? AND game=? ORDER BY updated DESC",
+                    (who[0], game)).fetchall()
                 return self._json(200, {"slots": [
                     {"slot": r[0], "size": r[1], "updated": r[2]} for r in rows]})
             if u.path == "/download":
+                game = game_of((q.get("game") or [None])[0])
                 slot = (q.get("slot") or [""])[0]
                 row = conn.execute(
-                    "SELECT data FROM saves WHERE user_id=? AND slot=?",
-                    (who[0], slot)).fetchone()
+                    "SELECT data FROM saves WHERE user_id=? AND game=? AND slot=?",
+                    (who[0], game, slot)).fetchone()
                 if not row:
                     return self._json(404, {"error": "no such slot"})
                 return self._send(200, bytes(row[0]), "application/octet-stream")
