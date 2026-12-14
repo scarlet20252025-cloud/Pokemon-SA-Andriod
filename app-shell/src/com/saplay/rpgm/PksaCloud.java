@@ -183,11 +183,11 @@ public final class PksaCloud {
 
     private static File saveDir(Activity a) {
         if ("mindbody".equals(game(a))) {
-            // Auto Multi Save writes "File A/Auto 1/Game.rxdata" next to the
-            // data directory (SaveData::SAVE_DIR). mkxp's System.data_directory
-            // is "Data", so they land in game/Data; older runs used game/.
-            File data = new File(a.getFilesDir(), "game/Data");
-            return data.isDirectory() ? data : new File(a.getFilesDir(), "game");
+            // The engine's cwd is files/ (.mkxp_pathcache.bin sits there and
+            // Ruby's relative File paths resolve against it), while the game
+            // assets live in files/game. Auto Multi Save therefore writes
+            // "File A/Auto N.rxdata" straight into files/.
+            return a.getFilesDir();
         }
         return new File(a.getFilesDir(), "game/存档");
     }
@@ -197,10 +197,11 @@ public final class PksaCloud {
         return name.matches("^(Game|File [A-H]|Auto [1-3]|Backup\\d+)\\.rxdata$");
     }
 
-    /** Mind & Body saves may sit in game/Data (current) or game/ (older runs). */
+    /** Mind & Body saves live in files/, but scan the old spots too. */
     private static java.util.List<File> saveFiles(Activity a) {
         java.util.List<File> out = new java.util.ArrayList<File>();
-        File[] dirs = {saveDir(a), new File(a.getFilesDir(), "game")};
+        File base = a.getFilesDir();
+        File[] dirs = {base, new File(base, "game"), new File(base, "game/Data")};
         for (File dir : dirs) {
             File[] files = dir == null ? null : dir.listFiles();
             if (files == null) {
@@ -228,6 +229,14 @@ public final class PksaCloud {
             public void run() {
                 try {
                     java.util.List<File> files = saveFiles(a);
+                    android.util.Log.d("PKSA-cloud", "saveDir=" + saveDir(a)
+                            + " exists=" + saveDir(a).isDirectory()
+                            + " root=" + new File(a.getFilesDir(), "game")
+                            + " slots=" + files.size());
+                    for (File f : files) {
+                        android.util.Log.d("PKSA-cloud", "slot " + f.getAbsolutePath()
+                                + " " + f.length());
+                    }
                     if (files.isEmpty()) {
                         toast(a, "本地没有存档文件");
                         return;
