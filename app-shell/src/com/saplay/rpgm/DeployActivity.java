@@ -60,7 +60,7 @@ public class DeployActivity extends Activity {
     /** Docs/11 rollback switch: false = always full-extract (old behavior). */
     /** Port branch: extract the zip (raw File I/O in the game scripts, e.g.
      *  PBS/boss_stats.txt, cannot see zip-mounted files). */
-    private static final boolean ZIP_MOUNT = false;
+    private static final boolean ZIP_MOUNT = true;
     /**
      * Docs/12 no-copy mount: keep assets/game.zip inside the APK and pass its
      * fd + startOffset + length to the engine (see zipassetio.h). The engine
@@ -648,7 +648,11 @@ public class DeployActivity extends Activity {
                         idx.roots.add(new ZipRootEntry(name, method, crc, comp, uncomp, lho));
                     }
                     if (name.startsWith("截图/") || name.startsWith("存档/")
-                            || name.startsWith("Save/") || name.startsWith("Fonts/")) {
+                            || name.startsWith("Save/") || name.startsWith("Fonts/")
+                            || name.startsWith("PBS/") || name.startsWith("Data/")) {
+                        /* PBS/ is read with plain File.readlines() by plugins
+                         * (Idite boss stats etc.); PhysFS does not intercept
+                         * those, so keep a real copy on disk (3.4 MB). */
                         /* Fonts/ is materialized too: reading the 3-9MB CJK TTFs
                          * through the fd-mounted zip costs ~1.5s per Font init
                          * in fd mode (8 panels => 12s load menu). A local copy
@@ -687,6 +691,62 @@ public class DeployActivity extends Activity {
         Charset cs = (flags & 0x800) != 0
                 ? Charset.forName("UTF-8") : Charset.forName("GBK");
         return new String(b, off, len, cs);
+    }
+
+    /**
+     * Mind & Body runs with cwd = files/ (saves land in files/File A.rxdata),
+     * while the deploy target is files/game. Plugins read PBS/*.txt and
+     * Data/*.dat with plain File calls, so those dirs must also exist next to
+     * the cwd. Mirror them once after the deploy.
+     */
+    private static void mirrorToCwdParent(File target) {
+        File parent = target.getParentFile();
+        if (parent == null) {
+            return;
+        }
+        for (String sub : new String[]{"PBS", "Data", "Fonts"}) {
+            File src = new File(target, sub);
+            File dst = new File(parent, sub);
+            if (!src.isDirectory()) {
+                continue;
+            }
+            try {
+                copyTree(src, dst);
+                Log.e(TAG, "mirror " + sub + " -> " + dst);
+            } catch (Throwable t) {
+                Log.w(TAG, "mirror " + sub + " failed: " + t);
+            }
+        }
+    }
+
+    private static void copyTree(File src, File dst) throws java.io.IOException {
+        if (src.isDirectory()) {
+            if (!dst.isDirectory() && !dst.mkdirs()) {
+                throw new java.io.IOException("mkdir " + dst);
+            }
+            File[] kids = src.listFiles();
+            if (kids != null) {
+                for (File k : kids) {
+                    copyTree(k, new File(dst, k.getName()));
+                }
+            }
+        } else {
+            java.io.InputStream in = new java.io.FileInputStream(src);
+            try {
+                java.io.OutputStream out = new java.io.FileOutputStream(dst);
+                try {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                } finally {
+                    out.close();
+                }
+            } finally {
+                in.close();
+            }
+        }
     }
 
     /** Extract just the root-level bootstrap entries listed in the index. */
@@ -812,7 +872,7 @@ public class DeployActivity extends Activity {
             int materialized = 0;
             int skipped = 0;
             for (ZipRootEntry e : ZIP_INDEX.writable) {
-                if (materialized >= 256) {
+                if (materialized >= 4096) {
                     Log.e(TAG, "runtime dirs: materialize cap reached");
                     break;
                 }
@@ -836,6 +896,7 @@ public class DeployActivity extends Activity {
                     + " materialized=" + materialized
                     + " skipped=" + skipped
                     + " writable=" + ZIP_INDEX.writable.size());
+            mirrorToCwdParent(target);
         } catch (Throwable t) {
             Log.e(TAG, "runtime dirs setup failed", t);
         }
