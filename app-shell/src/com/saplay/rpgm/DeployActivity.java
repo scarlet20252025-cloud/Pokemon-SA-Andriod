@@ -155,7 +155,16 @@ public class DeployActivity extends Activity {
         // the marker. It exists only if an fd launch of THIS version never
         // reached the end of engine init (native deletes it there), or if the
         // copied-zip fallback pinned this version to the copy path.
-        final boolean skipFd = sameVersion && fdAttemptFlag.exists();
+        // Only honour a leftover fd-attempt flag when the copied-zip fallback
+        // is actually available (docs/12 §4 ②). In APK-asset mode there is no
+        // copied zip, so skipping fd would leave the engine on a bare cwd and
+        // the game would boot black; retry fd instead.
+        final boolean fdFallbackReady = zip.isFile() && zip.length() > 0;
+        final boolean skipFd = sameVersion && fdAttemptFlag.exists() && fdFallbackReady;
+        if (sameVersion && fdAttemptFlag.exists() && !fdFallbackReady) {
+            fdAttemptFlag.delete();
+            Log.e(TAG, "stale fd attempt flag removed (no copied zip fallback)");
+        }
         if (sameVersion) {
             // A completed full extraction is a valid deployment on its own.
             // Check it BEFORE fd: attaching an fd on top of 46k extracted
@@ -264,6 +273,16 @@ public class DeployActivity extends Activity {
                                         fdOk = true;
                                         gamePath = target;
                                         Log.e(TAG, "zip ready (APK asset fd, no copy)");
+                                // A path cache built for the extracted tree lists
+                                // paths that do not exist inside the mounted zip;
+                                // stale entries make the engine resolve some
+                                // bitmaps to nil (AnimatedBitmap NoMethodError).
+                                if (!sameVersion) {
+                                    File cache = new File(getFilesDir(), ".mkxp_pathcache.bin");
+                                    if (cache.isFile() && cache.delete()) {
+                                        Log.e(TAG, "removed stale path cache for fd mount");
+                                    }
+                                }
                                     } catch (Exception fdErr) {
                                         // Bootstrap/mkxp.json write failed; the
                                         // copy path below is known-good.
