@@ -19,7 +19,9 @@ param(
     [switch]$LegacyImmersive,
     [switch]$Debuggable,
     [switch]$TouchDebug,
-    [string]$CoverPng = ''
+    [string]$CoverPng = '',
+    [string]$AppId = '',
+    [string]$VersionName = ''
 )
 $ErrorActionPreference = 'Continue'  # PS 5.1: native stderr + 2>&1 + Stop would throw on warnings
 $repo = 'E:\Games\Pokemon-SA-Andriod'
@@ -35,6 +37,26 @@ $dex = "$repo\work\deploy-dex"
 if (-not $FromUnsigned) {
     Write-Output "[1] manifest ($Mode)"
     Copy-Item "$repo\app-shell\manifests\AndroidManifest-$Mode.xml" "$work\AndroidManifest.xml" -Force
+
+    if ($AppId -ne '') {
+        # Only the application id changes: the Java/smali classes stay
+        # com.saplay.rpgm.* so the engine's JNI exports and the shell's
+        # class lookups keep working. This lets another game coexist with PKSA.
+        $m0 = [System.IO.File]::ReadAllText("$work\AndroidManifest.xml")
+        $m0 = $m0 -replace 'package="com\.saplay\.rpgm"', ('package="' + $AppId + '"')
+        [System.IO.File]::WriteAllText("$work\AndroidManifest.xml", $m0)
+        Write-Output "  app id -> $AppId (classes stay com.saplay.rpgm)"
+    }
+
+    if ($VersionName -ne '') {
+        $m0 = [System.IO.File]::ReadAllText("$work\AndroidManifest.xml")
+        $m0 = $m0 -replace 'android:versionName="[^"]*"', ('android:versionName="' + $VersionName + '"')
+        [System.IO.File]::WriteAllText("$work\AndroidManifest.xml", $m0)
+        $y0 = [System.IO.File]::ReadAllText("$work\apktool.yml")
+        $y0 = $y0 -replace '(?m)^versionName:.*', ('versionName: ' + $VersionName)
+        [System.IO.File]::WriteAllText("$work\apktool.yml", $y0)
+        Write-Output "  versionName -> $VersionName"
+    }
 
     if ($CoverPng -ne '') {
         Write-Output '[1c] cover -> launcher icons (all densities)'
