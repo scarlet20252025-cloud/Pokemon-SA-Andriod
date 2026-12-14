@@ -49,6 +49,19 @@ public final class PksaCloud {
         return DEFAULT_BASE;
     }
 
+    /**
+     * Cloud slot namespace. One account serves several ports; the server keeps
+     * a separate slot list per game so the Pokemon SA saves and the Mind & Body
+     * saves never overwrite each other.
+     */
+    private static String game(Activity a) {
+        String pkg = a.getPackageName();
+        if (pkg == null) {
+            return "pksa";
+        }
+        return pkg.endsWith("mindbody") ? "mindbody" : "pksa";
+    }
+
     private static void toast(final Activity a, final String msg) {
         MAIN.post(new Runnable() {
             @Override
@@ -169,6 +182,10 @@ public final class PksaCloud {
     }
 
     private static File saveDir(Activity a) {
+        if ("mindbody".equals(game(a))) {
+            // This port keeps File A/Auto N/Game.rxdata in the game root.
+            return new File(a.getFilesDir(), "game");
+        }
         return new File(a.getFilesDir(), "game/存档");
     }
 
@@ -198,6 +215,7 @@ public final class PksaCloud {
                         byte[] raw = readAll(f);
                         JSONObject body = new JSONObject();
                         body.put("token", token);
+                        body.put("game", game(a));
                         body.put("slot", f.getName());
                         body.put("data", Base64.encodeToString(raw, Base64.NO_WRAP));
                         String resp = postJson(base + "/upload", body);
@@ -230,7 +248,8 @@ public final class PksaCloud {
             @Override
             public void run() {
                 try {
-                    String list = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8"));
+                    String list = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8")
+                            + "&game=" + URLEncoder.encode(game(a), "UTF-8"));
                     JSONObject j = new JSONObject(list);
                     org.json.JSONArray slots = j.optJSONArray("slots");
                     if (slots == null || slots.length() == 0) {
@@ -249,6 +268,7 @@ public final class PksaCloud {
                         }
                         byte[] blob = getBytes(base + "/download?token="
                                 + URLEncoder.encode(token, "UTF-8")
+                                + "&game=" + URLEncoder.encode(game(a), "UTF-8")
                                 + "&slot=" + URLEncoder.encode(slot, "UTF-8"));
                         File out = new File(dir, slot);
                         FileOutputStream os = new FileOutputStream(out);
@@ -291,7 +311,8 @@ public final class PksaCloud {
             @Override
             public void run() {
                 try {
-                    String resp = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8"));
+                    String resp = get(base + "/list?token=" + URLEncoder.encode(token, "UTF-8")
+                            + "&game=" + URLEncoder.encode(game(a), "UTF-8"));
                     final org.json.JSONArray slots = new JSONObject(resp).optJSONArray("slots");
                     MAIN.post(new Runnable() {
                         @Override
