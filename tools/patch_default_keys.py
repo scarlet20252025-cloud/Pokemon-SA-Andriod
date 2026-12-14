@@ -15,7 +15,7 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JSON = os.path.join(ROOT, "assets", "default-keys.json")
+JSON = os.environ.get("PKSA_KEYS_JSON") or os.path.join(ROOT, "assets", "default-keys.json")
 P = os.path.join(ROOT, "work", "saplay-decompiled", "smali", "com", "saplay",
                  "rpgm", "gamepad", "GamepadConfig.smali")
 BACKUP = os.path.join(ROOT, "work", "patch-backups", "default-keys",
@@ -47,7 +47,7 @@ def load_keys():
 def array_block(text):
     # match only the label line; "fill-array-data v1, :array_0" also contains
     # the text and must not be mistaken for the label.
-    m = re.search(r"(?m)^[ \t]*:array_0[ \t]*$", text)
+    m = re.search(r"(?m)^[ \t]*:array_0[ \t]*\r?$", text)
     if not m:
         raise SystemExit(":array_0 not found")
     i = text.rfind("\n", 0, m.start()) + 1

@@ -1,0 +1,4 @@
+{
+  "_comment": "Mind & Body default pad bindings. Input module: USE=C(Z key), BACK=B(X key), ACTION=A(LeftShift), JUMPUP=X(A key), JUMPDOWN=Y(S key), SPECIAL=Z(D key), AUX1=L(Q key), AUX2=R(W key).",
+  "keys": [54, 52, 59, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42]
+}

@@ -997,6 +997,29 @@ public final class PksaSettingsDialog {
         } catch (Throwable ignored) {
         }
         applyTouchMouse(on);
+        // One-time: the Mind & Body pad uses this game's Input map (USE=C/Z,
+        // BACK=B/X, ACTION=A/LeftShift, JUMPUP=X/A, JUMPDOWN=Y/S, SPECIAL=Z/D,
+        // AUX1=L/Q, AUX2=R/W), not Pokemon SA's. Existing installs carry SA's
+        // saved keys, so reset them once after the new defaults are baked in.
+        try {
+            if (a.getPackageName() != null && a.getPackageName().endsWith("mindbody")) {
+                android.content.SharedPreferences sp = a.getSharedPreferences(PREFS_PAD, 0);
+                if (!sp.getBoolean("mab_keys_v3", false)) {
+                    Object cfg = config(a);
+                    if (cfg != null) {
+                        int[] def = (int[]) cfg.getClass().getField("DEFAULT_KEYS").get(null);
+                        int[] keys = (int[]) fieldValue(cfg, "keys");
+                        if (def != null && keys != null) {
+                            System.arraycopy(def, 0, keys, 0, Math.min(def.length, keys.length));
+                            persist(a);
+                            rebuildPad(a);
+                        }
+                    }
+                    sp.edit().putBoolean("mab_keys_v3", true).apply();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean touchMouseEnabled(Activity a) {
