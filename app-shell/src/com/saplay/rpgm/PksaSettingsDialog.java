@@ -1264,10 +1264,10 @@ public final class PksaSettingsDialog {
 /* ---------------- key metadata (rows + edit dialogs) ------------------- */
 
     /** Stock defaults, index = slot (GamepadConfig.DEFAULT_KEYS). */
-    private static final int[] DEF_KEYS = {54, 52, 31, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42};
+    private static final int[] DEF_KEYS = {31, 52, 54, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42};
     /** Function of each stock default key, index-aligned with DEF_KEYS. */
-    private static final String[] DEF_FUNCS = {"确认", "取消", "功能", "上翻页", "下翻页",
-            "注册", "加速", "图鉴", "CTRL", "ALT", "回车", "M", "N"};
+    private static final String[] DEF_FUNCS = {"使用", "取消", "行动", "上翻页", "下翻页",
+            "特殊", "L", "R", "CTRL", "ALT", "回车", "M", "N"};
     private static final String[] SLOT_NAMES = {"A", "B", "C", "X", "Y", "Z", "L", "R",
             "CTRL", "ALT", "ENTER", "M", "N"};
     /** Logical keys offered by the keyboard picker. */

@@ -93,6 +93,10 @@ if (-not $FromUnsigned) {
     & python "$repo\tools\patch_default_keys.py"
     if ($LASTEXITCODE -ne 0) { throw 'patch_default_keys.py failed' }
 
+    Write-Output '[1a1d2] slot labels (port branch)'
+    & python "$repo\tools\patch_slot_labels.py"
+    if ($LASTEXITCODE -ne 0) { throw 'patch_slot_labels.py failed' }
+
     Write-Output '[1a1e] visual assets: Pokeball logo, edit-bar palette'
     & python "$repo\tools\patch_visual_assets.py"
     if ($LASTEXITCODE -ne 0) { throw 'patch_visual_assets.py failed' }

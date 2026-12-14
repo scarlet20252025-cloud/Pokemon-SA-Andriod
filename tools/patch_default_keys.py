@@ -45,9 +45,12 @@ def load_keys():
 
 
 def array_block(text):
-    i = text.find("    :array_0\n")
+    i = text.find(":array_0")
     if i < 0:
         raise SystemExit(":array_0 not found")
+    # step back to the start of the line, whatever the file's EOLs are
+    line_start = text.rfind("\n", 0, i) + 1
+    i = line_start
     j = text.find(".end array-data", i)
     if j < 0:
         raise SystemExit(":array_0 end not found")
@@ -87,7 +90,7 @@ def patch():
     # keep a human-readable marker near the method, purely informational
     if MARK not in text:
         text = text.replace(".method public constructor <init>()V",
-                            MARK + "\\n.method public constructor <init>()V", 1)
+                            MARK + "\n.method public constructor <init>()V", 1)
     write_text(P, text)
     print("default keys: baked %s" % ", ".join("0x%02x" % k for k in keys))
     return 0

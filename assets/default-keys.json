@@ -1,4 +1,18 @@
 {
-  "_comment": "Baked default virtual-key bindings (slot -> Android keycode). Matches the pad the user runs: 加速Q / 图鉴W / 上翻页A / 下翻页S / 注册D / 确认Z / 取消X / 功能C / CTRL / ALT / ENTER / M / N.",
-  "keys": [54, 52, 31, 29, 47, 32, 45, 51, 113, 57, 66, 41, 42]
+  "_comment": "Mind & Body (Essentials 21.1, mkxp RGSS1 defaults): slot A=使用(C), B=取消(X), C=行动(Z), X=上翻页(A), Y=下翻页(S), Z=特殊(D), L=Q, R=W, CTRL/ALT/ENTER/M/N unchanged.",
+  "keys": [
+    31,
+    52,
+    54,
+    29,
+    47,
+    32,
+    45,
+    51,
+    113,
+    57,
+    66,
+    41,
+    42
+  ]
 }
