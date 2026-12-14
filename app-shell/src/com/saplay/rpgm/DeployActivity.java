@@ -1306,11 +1306,26 @@ public class DeployActivity extends Activity {
         String text = new String(raw, Charset.forName("UTF-8"));
         text = setJsonBool(text, "zipMount", true);
         text = setJsonBool(text, "zipMountIo", io);
+        byte[] out = text.getBytes(Charset.forName("UTF-8"));
         OutputStream os = new FileOutputStream(conf);
         try {
-            os.write(text.getBytes(Charset.forName("UTF-8")));
+            os.write(out);
         } finally {
             os.close();
+        }
+        // config.cpp opens "mkxp.json" relative to the process cwd. This game
+        // runs with cwd = files/ (saves land in files/File A.rxdata), so the
+        // engine would otherwise read a stale files/mkxp.json without
+        // "zipMount" and the Ruby FileTest shim would never activate.
+        File cwdConf = new File(target.getParentFile(), "mkxp.json");
+        if (!cwdConf.getAbsoluteFile().equals(conf.getAbsoluteFile())) {
+            OutputStream os2 = new FileOutputStream(cwdConf);
+            try {
+                os2.write(out);
+            } finally {
+                os2.close();
+            }
+            Log.e(TAG, "zip config also written to cwd: " + cwdConf);
         }
     }
 
