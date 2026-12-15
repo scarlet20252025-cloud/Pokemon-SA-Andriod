@@ -60,7 +60,7 @@ public class DeployActivity extends Activity {
     /** Docs/11 rollback switch: false = always full-extract (old behavior). */
     /** Port branch: extract the zip (raw File I/O in the game scripts, e.g.
      *  PBS/boss_stats.txt, cannot see zip-mounted files). */
-    private static final boolean ZIP_MOUNT = true;
+    private static final boolean ZIP_MOUNT = false;
     /**
      * Docs/12 no-copy mount: keep assets/game.zip inside the APK and pass its
      * fd + startOffset + length to the engine (see zipassetio.h). The engine
@@ -151,6 +151,17 @@ public class DeployActivity extends Activity {
         // A redeploy (versionCode change) wipes files/game via cleanTarget, so
         // an old attempt marker must not disable fd for the new package.
         final boolean sameVersion = marker.exists() && readMarker(marker) == vc;
+        // Prefer the in-APK fd mount whenever the engine supports it: a copied
+        // zip left over from an older copy-mode build (or a stale attempt flag)
+        // must not pin this version to the slower copy path.
+        if (ZIP_MOUNT && ZIP_MOUNT_IO && canIo) {
+            if (zip.isFile() && zip.delete()) {
+                Log.e(TAG, "removed stale copied zip; using fd mount");
+            }
+            if (fdAttemptFlag.exists() && fdAttemptFlag.delete()) {
+                Log.e(TAG, "cleared fd attempt flag; using fd mount");
+            }
+        }
         // Captured before the deploy thread runs cleanTarget(), which removes
         // the marker. It exists only if an fd launch of THIS version never
         // reached the end of engine init (native deletes it there), or if the
